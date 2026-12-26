@@ -1,0 +1,7 @@
+local s = "" for i = 1, 200 do s = s .. i .. "," end print(#s, s)
+print("a" .. "b" .. 1 .. 2.0 .. "c", #("x" .. ("y" .. "z")))
+print("short" == "sho" .. "rt", "a longer string than sixteen" == "a longer string" .. " than sixteen")
+local t = {} t["key" .. 1] = "v" print(t.key1)
+print(#"", ("abc") < "abd", "Z" < "a", "a" .. "" == "a")
+print("nul\0inside", #"nul\0inside")
+print("\a\b\f\v" == "\7\8\12\11", "\r\n" == "\13\10")

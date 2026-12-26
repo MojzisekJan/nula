@@ -1,0 +1,64 @@
+# nula
+
+nula is an implementation of Lua 5.4 in [Nimony](https://github.com/nim-lang/nimony). It consists of the program `lua` and a module
+for running Lua inside a Nimony program.
+
+- the whole language: integers and floats, closures, metatables, coroutines, `goto`, `<const>` and `<close>`, finalizers, weak
+  tables
+- all standard libraries: basic, `coroutine`, `package`, `string`, `utf8`, `table`, `math`, `io`, `os`, `debug`
+- the program `lua` with the options and the interactive mode of the reference implementation
+- a [module for Nimony programs](doc/embedding.md), with or without access to files
+
+It passes the official test suite of Lua 5.4.9, except for 11 lines of `gc.lua` that expect garbage to stay in memory. With 30
+public libraries it needs 0.69 of the processor cycles of the reference implementation in the median, from 0.23 for a Markdown
+converter to between 1.1 and 1.3 for a parser. See [speed and memory](doc/performance.md).
+
+## Example
+
+```nim
+import std/syncio
+import nula
+
+var lua = newLua()
+if lua.run("function area(w, h) return w * h end"):
+  echo lua.call("area", [toLua(6), toLua(7)]).toInt
+else:
+  echo lua.error
+lua.close()
+```
+
+## Build
+
+The build requires Nimony and a C compiler. Linux on x86-64 and macOS on ARM are tested.
+
+```
+nimony c --mm:orc -d:release -o:bin/lua src/lua.nim
+bin/lua script.lua
+```
+
+## Differences from the reference implementation
+
+- There is no C API, so libraries written in C cannot be loaded.
+- Garbage is freed as soon as nothing refers to it. A collection only looks for cycles, so the modes and most parameters of
+  `collectgarbage` have no effect.
+- `string.dump` has its own format.
+- Very deep recursion stops at another depth or with another message, and a stack traceback can differ in details.
+
+## Tests
+
+The first command compares the output of each script with the reference implementation. The second one runs the official test suite,
+which is not part of this repository. `checks.nim` tests the module, `units.nim` the lexer, the code generator, numbers, tables, patterns
+and the collector on their own. The last command compares the speed and memory of the programs in `tests/bench` and needs `perf`.
+
+```
+nimony c -o:bin/runner tests/runner.nim && mkdir -p bin/scratch
+bin/runner /path/to/lua $PWD/bin/lua $PWD/bin/scratch $PWD/tests/scripts/*.lua
+tests/official.sh /path/to/lua-5.4.9-tests bin/lua
+nimony c --mm:orc -r tests/module/checks.nim
+nimony c --mm:orc -r tests/module/units.nim
+tests/bench.sh /path/to/lua bin/lua
+```
+
+## License
+
+MIT, see [license.txt](license.txt). Lua is designed and implemented by Lua.org, PUC-Rio.

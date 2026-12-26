@@ -1,0 +1,4 @@
+local list = nil for i = 1, 200000 do list = {next = list, v = i} end
+local n = 0 local p = list while p do n = n + p.v p = p.next end print(n)
+list = nil p = nil print("freed")
+local f = function() return 0 end for i = 1, 50000 do local g = f f = function() return g end end f = nil print("closures freed")

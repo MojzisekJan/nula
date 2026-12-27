@@ -85,6 +85,11 @@ type
     isVararg*: bool
     body*: int32
     upvalues*: seq[Upvalue]
+    # The native compiler uses the parameter list and body to save a
+    # function independently of its enclosing chunk.
+    firstByte*, endByte*, paramLine*: int
+    methodBody*: bool
+    outerConstants*: seq[int32]
     line*, lastLine*: int
 
   NodeList* = object

@@ -49,7 +49,12 @@ On Linux x86-64 the experimental [Lua compiler](doc/compile.md) translates a
 subset of plain Lua through Leng. It produces native executables without the
 Nula interpreter or a Lua library. All 23 [benchmark scripts](tests/bench)
 compile without source changes. The compiler specializes stable types and
-can emit native code with tagged values for more dynamic programs. See the
+can emit native code with tagged values for more dynamic programs. It can
+bundle local Lua modules referenced by name. For programs that generate
+Lua source at run time, [`--dynamic-load`](doc/compile.md#compiling-new-source-at-run-time)
+enables a separate compiler worker and requires a local toolchain. In this
+mode the native executable can also save and reload functions in a
+[private format](doc/compile.md#saving-and-reloading-functions). See the
 [measurements](doc/performance.md#native-compilation) and
 [limitations](doc/compile.md#general-native-code).
 

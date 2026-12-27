@@ -3,16 +3,19 @@
 {.feature: "assumeSync".}
 
 import std/[syncio, osproc, tempfiles, paths, dirs]
-from std/os import findExe, splitFile, absolutePath
+from std/os import findExe, splitFile, absolutePath, fileExists
 import files, chunks, lengout, oslib
 
 const
   nulaLengc {.strdefine.} = "lengc"
-  Help = """usage: lua compile [--emit-leng] [--static-only] [-o output] [--] input.lua
+  Help = """usage: lua compile [--emit-leng] [--static-only] [--fast-build] [--dynamic-load] [-I dir] [-o output] [--] input.lua
   Compile via Leng and a C compiler without the Lua VM.
-  Unsupported constructs stop compilation without producing output.
+  Modules referenced by literal name are bundled when found.
   --emit-leng   write Leng IR instead of an executable
   --static-only   require statically specialized code
+  --fast-build skip C optimization for a shorter build
+  --dynamic-load compile new Lua text at run time using nulac, lengc and cc
+  -I dir       also search this directory for Lua modules
   -o output     choose a new file (default: input without .lua, or input.out)
 """
 
@@ -33,11 +36,14 @@ proc run(exe, dir: string; args: openArray[string]): bool {.raises.} =
   try: result = waitForExit(child) == 0
   finally: close(child)
 
-proc generate(input, output: string; emitLeng, staticOnly: bool; dir: string): int {.raises.} =
+proc generate(input, output: string; emitLeng, staticOnly, fastBuild: bool; dir: string; roots: seq[string]; compiler: string): int {.raises.} =
   let source = withoutFirstComment(readFile(input))
   var error = ""
-  let ir = toLeng(source, input, error, staticOnly)
-  if ir.len == 0: return fail(input & ": " & error)
+  let ir = toLeng(source, input, error, staticOnly, roots, compiler)
+  if ir.len == 0:
+    if error.len > input.len and error[input.len] == ':' and substr(error,0,input.len-1) == input:
+      return fail(error)
+    return fail(input & ": " & error)
   var file = dir & "/program"
   var label = "Leng"
   if emitLeng:
@@ -51,7 +57,10 @@ proc generate(input, output: string; emitLeng, staticOnly: bool; dir: string): i
     writeFile(dir & "/program.c.nif", ir)
     if not run(lengc, dir, ["c", "--compileOnly", "--nimcache:.", "program.c.nif"]):
       return fail("lengc failed")
-    if not run(cc, dir, ["-O3", "-fwrapv", "-ffp-contract=off", "program.c", "-o", "program"]): return fail("C compilation failed")
+    let opt = if fastBuild: "-O0" else: "-O3"
+    var flags = @[opt, "-fwrapv", "-ffp-contract=off", "program.c", "-lm", "-o", "program"]
+    if compiler.len > 0: flags.add "-ldl"
+    if not run(cc, dir, flags): return fail("C compilation failed")
 
   # Install only a finished file, atomically refusing existing files and symlinks.
   var dest = output
@@ -64,6 +73,9 @@ proc compileCommand*(args: seq[string]): int =
   var output = ""
   var emitLeng = false
   var staticOnly = false
+  var fastBuild = false
+  var dynamicLoad = false
+  var roots: seq[string] = @[]
   var options = true
   var i = 2
   while i < args.len:
@@ -72,11 +84,17 @@ proc compileCommand*(args: seq[string]): int =
     elif options and a == "--help":
       put(Help)
       return 0
+    elif options and a == "-I":
+      inc i
+      if i >= args.len or args[i].len == 0: return fail("expected directory after -I")
+      roots.add args[i]
     elif options and a == "-o":
       inc i
       if i >= args.len or args[i].len == 0 or output.len != 0: return fail("expected one output after -o")
       output = args[i]
     elif options and a == "--emit-leng": emitLeng = true
+    elif options and a == "--dynamic-load": dynamicLoad = true
+    elif options and a == "--fast-build": fastBuild = true
     elif options and a == "--static-only": staticOnly = true
     elif options and a.len > 0 and a[0] == '-': return fail("unknown option " & a)
     elif input.len != 0 or a.len == 0: return fail("expected one input file")
@@ -88,7 +106,13 @@ proc compileCommand*(args: seq[string]): int =
     output = if parts.ext == ".lua": substr(input, 0, input.len - 5) else: input & ".out"
     if emitLeng: output.add ".c.nif"
   try:
+    var compiler = ""
+    if dynamicLoad:
+      if staticOnly: return fail("--dynamic-load cannot be combined with --static-only")
+      compiler = tool("NULAC",splitFile(absolutePath(findExe(args[0]))).dir & "/nulac")
+      if compiler.len == 0 or not fileExists(compiler):
+        return fail("build nulac beside the CLI or set NULAC to its path")
     let dir = createTempDir(".nula-", "", path(splitFile(absolutePath(output)).dir))
-    try: result = generate(input, output, emitLeng, staticOnly, $dir)
+    try: result = generate(input, output, emitLeng, staticOnly, fastBuild, $dir, roots, compiler)
     finally: removeDir(dir)
   except: result = fail("cannot read " & input & " or build " & output)

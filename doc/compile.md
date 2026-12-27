@@ -4,13 +4,16 @@ The experimental Linux x86-64 compiler translates a subset
 of plain Lua 5.4 to Leng. The executable contains no Nula interpreter, Lua
 bytecode or Lua runtime library. No annotations are required. The general
 path embeds its own native helpers for dynamic operations and allocation.
-Both paths use libc. Tests currently target Linux x86-64 with glibc and GCC.
+Both paths use libc. The general path also uses libm. Tests target Linux
+x86-64 with glibc and GCC.
 
 ## Build and run
 
 Use Nimony and its matching `lengc`, together with GCC or a compatible C
 compiler. Set `NIMONY` if needed. The build looks for `lengc` next to it.
-Set `LENGC` and `CC` to override the compiler executables.
+Set `LENGC` and `CC` to override the compiler executables for the main
+program. The build script creates the CLI (`bin/lua`) and a compiler worker
+(`bin/nulac`). Default builds can run without either executable.
 
 ```sh
 tools/build-compiler.sh
@@ -26,6 +29,7 @@ bin/lua compile --emit-leng tests/bench/inserts.lua -o bin/inserts.c.nif
 bin/lua compile tests/bench/coroutines.lua -o bin/coroutines
 bin/coroutines
 LUA_REFERENCE=/path/to/lua5.4 tests/compile.sh
+tests/native-compat.sh /path/to/lua5.4 bin/lua > native-compat.csv
 ```
 
 With no `-o`, the compiler removes a final `.lua` suffix or adds `.out` for
@@ -38,6 +42,99 @@ tries to specialize the entire chunk. If specialization fails, it lowers
 the chunk again using tagged values. `--static-only` stops after the first
 attempt and reports why specialization failed. Both paths support
 `--emit-leng`. Running `bin/lua program.lua` still uses the interpreter.
+
+### Modules and source strings
+
+```sh
+bin/lua compile -I lib app/main.lua -o bin/app
+bin/app first second
+bin/lua compile --fast-build app/main.lua -o bin/dev
+```
+
+The general path recognizes literal `require("a.b")` calls and searches for
+`a/b.lua` or `a/b/init.lua` in each `-I` directory in order, then beside
+the input script. The same search roots apply to transitive dependencies.
+The compiler reads these sources during the build. Use trusted sources
+and directories. Initialization runs on the first `require` in the
+executable. Changes to bundled sources require a rebuild. Programs may
+register additional Lua loaders in `package.preload` and
+`package.searchers`. The interpreter's C module ABI is unavailable.
+
+By default, literal relative `.lua` paths in `loadfile` and `dofile` can
+also be bundled. For `load` the compiler discovers candidate source strings
+including literals, concatenations and some finite sets of inputs.
+Reader callbacks run inside the executable. The bytes they produce must
+match a bundled chunk. Numeric return literals can also be bound to a
+compiled closure. Other generated chunks can return `nil` and a diagnostic.
+There is no fallback to an external compiler or interpreter.
+
+The executable receives command-line arguments through `...` and `arg`.
+`arg[0]` names the input script. The interpreter executable normally at
+`arg[-1]` is absent.
+
+### Compiling new source at run time
+
+Use `--dynamic-load` for trusted Lua programs that generate code after
+the executable has been built. For example, save this as `reader.lua`.
+
+```lua
+local fn = assert(load(io.read("a"), "=stdin", "t", {x = 40}))
+print(fn())
+```
+
+```sh
+bin/lua compile --dynamic-load reader.lua -o bin/reader
+printf 'return x + 2\n' | bin/reader    # prints 42
+LUA_REFERENCE=/path/to/lua5.4 tests/compile-load.sh bin/lua
+LUA_REFERENCE=/path/to/lua5.4 tests/compile-dump.sh bin/lua
+tests/native-compat.sh /path/to/lua5.4 bin/lua --dynamic-load > dynamic.csv
+```
+
+For new text from a string or reader function, the program starts
+`nulac` in a private temporary directory. The worker parses Lua, emits
+Leng and runs `lengc` and `cc` to build a shared object. The program
+loads it with `dlopen` and removes the temporary files. Generated functions
+share the host's tables, closures, protected calls and collector. Neither
+the worker nor the loaded code runs a Lua interpreter.
+
+- Each successful `load` returns a fresh function. The process reuses
+  compiled code for the same source bytes and chunk name across different
+  environments. Live closures retain the code they use, including functions
+  returned by other loaded functions. After a full sweep the cache keeps
+  at most 16 unused compiled units. Stopping collection or retaining a
+  suspended coroutine can delay reclamation.
+- After four consecutive text loads without executing the generated code,
+  the worker can check syntax immediately and defer compilation until a
+  function is called, dumped or inspected. Syntax errors still surface in
+  `load`. A toolchain failure can surface later, on first use.
+- `loadfile` and `dofile` read the current file or standard input. A
+  missing file can still use a bundled copy. After checking preload and
+  bundled modules, `require` searches for Lua sources using `package.path`.
+- Use the matching worker from the same build. The CLI records its absolute
+  path when compiling the main program. Set `NULAC` at that point to use
+  a different location. The worker uses the `lengc` path recorded when
+  building the worker and looks up `cc` on `PATH`. The process needs a
+  writable `/tmp` that permits executable mappings. Trust all source
+  files, module search paths and compiler tools.
+- New chunks use `-O0` even when the main program uses `-O3`. Generating
+  many distinct chunks adds compilation latency and increases memory
+  use. The general path also keeps debug frames active in this mode.
+  The option is incompatible with `--static-only`.
+
+### Saving and reloading functions
+
+With `--dynamic-load`, `string.dump` writes the private `Nula-Leng-1` format.
+Pass it to `load` or `loadfile` with mode `"b"` or `"bt"` in an executable
+built with the matching compiler. The worker parses and recompiles the
+payload through Leng. It contains Lua source for the function (the whole
+file for a main chunk), declarations for captures and any required lexical
+constants. Mutable upvalue values are not serialized. As in Lua, an explicit
+environment initializes the first upvalue, if present.
+
+The source name may itself contain code for functions created with `load`.
+The strip flag omits the name and suppresses debug information. The code
+remains readable. Treat dumps as trusted source files. This format is
+incompatible with both stock Lua bytecode and Nula interpreter dumps.
 
 ## General native code
 
@@ -55,45 +152,107 @@ implement tagged arithmetic, tables, memory management, library operations
 and protected calls. No extra object files or project headers are needed to
 compile the emitted IR with the matching C backend.
 
-- Tables combine dense integer slots and a hash map. They support aliases,
-  cycles, methods, several metatable operators and iteration. As in Lua,
-  programs should avoid depending on the order of `pairs` or the length of
-  a table with holes.
-- Closures, variable arguments, multiple returns, higher-order calls,
-  generic loops, `pcall`, `xpcall` and error objects can use tagged values.
+- Tables support cycles, metatables, weak keys and values, finalizers
+  and iteration. Avoid relying on hash traversal order or which border
+  the length operator selects in a sparse array.
+- Functions support mutable captures, varargs, multiple returns, protected
+  calls and to-be-closed locals. Tail calls without pending closers can
+  reuse the caller's stack. The shared result area holds up to one million
+  values. Deep non-tail recursion still consumes native stack space.
+- Both integer and floating-point numeric loops are supported. Helpers
+  cover bit operations, arithmetic, conversions, Lua patterns, formatting,
+  packing, UTF-8, math, file handles and OS operations.
 - Simple coroutine bodies with direct yields at statement boundaries save
-  their locals and resume at generated Leng labels. Other coroutines use
-  glibc contexts with a 256 KiB stack per active coroutine.
+  locals and resume at generated Leng labels. Other coroutines use glibc
+  contexts and demand-paged stacks. The main stack reserves up to 256 MiB
+  of virtual address space, or 512 MiB for unoptimized or traced code.
+  Allocation can fall back to smaller stacks. Only touched pages contribute
+  to resident memory.
 - Small objects reuse size classes. Collection traces the outer chunk's
-  locals, closures and tables on loop back edges. It defers reclamation
+  locals, closures and tables at safe points. It defers reclamation
   while a reachable suspended coroutine may still hold references.
   Allocation-heavy code inside a long function can therefore use much
-  more memory than the interpreter. All pages are freed on normal exit.
+  more memory than the interpreter.
+- Debug information is generated when the compiler detects a need for
+  it. Hook counts reflect native execution points. Local lifetimes,
+  stack limits, tracebacks, error messages and finalization timing may
+  differ from the interpreter. Native hooks approximate VM instruction counts.
 
-This is experimental support for a subset of Lua 5.4. The
-[23 benchmarks](performance.md#native-compilation) exercise string and
-table operations, UTF-8, patterns, file I/O and other library calls.
-Passing the suite does not establish general Lua compatibility.
+### Compatibility checks and limitations
 
-- Unsupported syntax and unknown globals can stop compilation. Dynamic
-  library lookups, argument types and unsupported operations can also
-  fail at execution time. The compiler assumes unmodified standard
-  libraries and statically named library members.
-- The general path supports integer numeric loops and integer remainder
-  and floor division. Bitwise operations require specialization. The
-  result area is limited to 65,536 values. Native recursion uses the C
-  stack. Tail-call elimination is limited to the specialization described
-  below.
-- Pattern matching supports common byte classes, captures, anchors and
-  repetition. Backreferences in patterns, balanced and frontier matches,
-  position captures and empty iterator or substitution matches are outside
-  the subset. Formatting supports `%s`, `%d`, `%i` and `%%`. Numeric file
-  reads cover simple decimal data. UTF-8 support targets Unicode scalar
-  values.
-- Dynamic loading, modules, debug hooks, general environments, finalizers,
-  to-be-closed locals and exact Lua diagnostics are outside the subset.
-  Run trusted programs only. Native executables have the file access and
-  resource limits of the calling process.
+Run `tests/native-compat.sh` to check the unmodified regression scripts
+and feature cases with `--fast-build`. The CSV separates compilation
+from execution, compares the exit status and both output streams, and
+flags the invalid syntax fixture. Two tests relaunch the interpreter
+itself and are compile-only. The runner executes trusted scripts which
+can create temporary files and run shell commands.
+
+Both executables receive the same process name (`argv[0]` is `lua`) so
+the diagnostic prefix is comparable. The runner compares raw output.
+On Linux x86-64 with Lua 5.4.9 as reference, both modes linked all 70
+valid scripts in `tests/scripts` and rejected the invalid source fixture.
+
+| Mode | Independent scripts matching exactly | Feature tests matching exactly |
+| --- | ---: | ---: |
+| Default, no compiler needed at run time | 54/68 | 6/6 |
+| `--dynamic-load` | 68/68 | 6/6 |
+
+In the default mode six scripts differed in exit status, four more in
+stdout and four more only in stderr. Programs that create arbitrary new
+source at run time need the compiler worker.
+
+For a broader diagnostic, use a local copy of the official Lua 5.4.9
+tests. The runner compiles trusted files individually, preserves line
+numbers and sets `_port`, `_soft` and `_U` to true. It reports mismatches
+in CSV and writes diagnostics to stderr. Set `LIMIT` in seconds to change
+the per-execution timeout (default 150). Pass test names without the
+extension to inspect individual cases.
+
+```sh
+tests/native-official.sh /path/to/lua-5.4.9-tests /path/to/lua5.4 bin/lua > official.csv
+```
+
+All 31 files linked in a separate isolated check with the same flags
+during development. Four skip their main checks under these settings
+(`api`, `big`, `code`, `main`) and two are helpers (`tracegc`, `bwcoercion`).
+Of the remaining 25, 18 passed their assertions. Of those, 15 also
+matched stdout. The others print timings, random values or recursion
+counts (`sort`, `math`, `cstack`). This check is separate from the
+interpreter's official suite.
+
+- `coroutine` failed a weak-reference check. Collection can be delayed
+  while other threads are suspended.
+- `db` failed a traceback check. `errors` and `files` failed checks for
+  specific diagnostics.
+- `constructs`, `locals` and `gc` exceeded the 45-second limit used for
+  these cases. The first two generate and execute many distinct chunks.
+  These timeouts leave their remaining assertions unverified.
+
+A separate smoke test compiled 82 single-file library entry points from
+a local Lua corpus with `--fast-build --dynamic-load`. Each ran in an
+isolated directory with its module name as the first argument. All 60
+that initialized successfully under Lua 5.4.9 also initialized natively
+with identical stdout, including `lulpeg` and Teal (`tl.lua`). The other 22
+failed on both sides, often due to missing dependencies. Diagnostics
+can differ. This check covers initialization only. A separate Teal test
+also type-checked a function, generated Lua and ran it via `load` to
+produce 42. A string assigned to an integer produced the same type error
+as in the reference run.
+
+```sh
+# Inspect a mismatch with the same relative source name in both runs.
+cd tests/scripts
+../../bin/lua compile --fast-build protected.lua -o /tmp/nula-protected
+/path/to/lua5.4 -E protected.lua
+/tmp/nula-protected
+```
+
+The [performance suite](performance.md#native-compilation) checks the
+optimized build separately. Compiling a script does not ensure every
+execution path will work. Both compilation modes share the same Lua
+subset. Stock Lua binary chunks, external C modules and full parity with
+the Lua debugger remain unsupported. Native code runs with the caller's
+file and process permissions.
 
 ## Static specialization
 
@@ -192,4 +351,6 @@ nm -u bin/sieve
 
 The generated Leng calls C functions directly. The CLI runs `lengc c` and
 compiles its C output with `-O3 -fwrapv -ffp-contract=off` to preserve signed
-integer wraparound and separate floating-point operations.
+integer wraparound and separate floating-point operations. Use
+`--fast-build` for `-O0` on large inputs or while iterating. It does not
+change the generated Leng IR.

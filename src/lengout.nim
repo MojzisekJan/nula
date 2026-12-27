@@ -530,10 +530,7 @@ proc staticLeng(source, name: string; error: var string): string =
   except:
     if g.reason.len > 0: error = g.reason
 
-proc toLeng*(source, name: string; error: var string; staticOnly = false): string =
+proc toLeng*(source, name: string; error: var string; staticOnly: bool; dirs: seq[string]; compiler = ""): string =
   result = staticLeng(source,name,error)
   if result.len == 0 and not staticOnly:
-    try:
-      let t = parse(source,"@" & name,error)
-      result = dynamicLeng(t,error)
-    except: discard
+    result = dynamicLeng(source,name,error,dirs,compiler)

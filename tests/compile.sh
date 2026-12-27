@@ -201,6 +201,22 @@ local s = string.char(0,255,1).."\0x"
 print(#s, s:byte(1,-1))
 print(s:sub(1,2)==string.char(0,255), s:find("\0x",1,true))
 print(("a1 b2"):gsub("(%a)(%d)", "%2%1"))
+do
+  local t = setmetatable({}, {__len=function() return math.maxinteger end})
+  table.insert(t, "wrapped")
+  assert(t[math.mininteger] == "wrapped")
+  local function address(s) return string.format("%p",s) end
+  local x,y = string.rep("a",40),string.rep("aa",20)
+  local first = address(x)
+  x = nil
+  collectgarbage()
+  assert(first == address(y))
+  local z = string.rep("b",41)
+  assert(address(z) ~= address(string.rep("b",41)))
+  local r,n = z:gsub(".",function() return false end)
+  assert(n == 41 and address(z) == address(r))
+  assert((("abc"):gsub(".",{a="A",c="C"})) == "AbC")
+end
 print(utf8.len("aλ"),utf8.offset("aλ",-1),utf8.codepoint("aλ",1,-1))
 local co=coroutine.create(function(a,b)
   local i,j=coroutine.yield(a+b,a-b)
@@ -263,8 +279,72 @@ grep -q '(proc :body[.]' dynamic.c.nif
 ./dynamic > actual
 cmp expected actual
 
-# Unknown globals and syntax errors must also fail in automatic mode.
-for code in 'print(load("return 1")())' 'local =' 'require("module")'; do
+# Bundle transitive modules from a separate search root. Nothing in a
+# module should run while compiling, and files can be absent at run time.
+mkdir -p lib/a
+cat > lib/a/init.lua <<'LUA'
+local name = ...
+local b = require "b"
+loads = (loads or 0) + 1
+return {value = name .. b}
+LUA
+echo 'return "!"' > lib/b.lua
+echo 'return message, ...' > env.lua
+cat > native.lua <<'LUA'
+local a = require "a"
+assert(a == require("a") and loads == 1 and a.value == "a!")
+package.preload.virtual = function(name, path) return name .. path end
+print(require("virtual"))
+table.insert(package.searchers, 1, function(name)
+  if name=="custom" then return function(key) return key .. "!" end, "data" end
+end)
+print(require("custom"))
+print(arg[0], #arg, arg[1], ...)
+local e = _ENV
+e.newglobal = "updated"
+print(newglobal)
+print(assert(loadfile("env.lua","t",{message="hello"}))("x"))
+print(assert(load("return n+1", "f", "t", {n=41}))())
+print(load("local =", "=bad"))
+local parts, i = {"return ", "2+3"}, 0
+print(assert(load(function() i=i+1 return parts[i] end))())
+local n = 0
+for i = 1, "3.5" do n=n+i end
+for i = 2.5, 1, -0.5 do n=n+i end
+print(n, 2^8, (-7)//3, (31 & 7) << 1, math.type(n))
+local function loop(i) if i == 0 then return "ok" end return loop(i-1) end
+print(loop(300000))
+local data = string.pack("<i4z", -512, "a")
+print(string.unpack("<i4z",data))
+print(("abc 42"):match("(%a+)%s+(%d+)"),utf8.len("čau"))
+local x = 1
+local function read() return x end
+print(debug.getupvalue(read, 1))
+debug.setupvalue(read, 1, 21)
+print(read())
+do local f <close> = assert(io.tmpfile())
+  f:write("line\n", 12)
+  f:seek("set")
+  print(f:read("l","n"))
+end
+do local t <close> = setmetatable({}, {__close=function() print("closed") end}) end
+LUA
+LUA_PATH='lib/?.lua;lib/?/init.lua' "$ref" native.lua abc def ghi > expected
+./compiler compile --fast-build -I lib native.lua
+mv lib hidden
+mv env.lua hidden/
+./native abc def ghi > actual
+cmp expected actual
+reject ./compiler compile -I
+reject ./compiler compile --static-only native.lua -o staticnative
+
+# Unknown globals resolve to nil. A missing module fails at require time.
+echo 'assert(missing == nil and not pcall(require, "not.present"))' > missing-module.lua
+./compiler compile --fast-build missing-module.lua
+./missing-module
+
+# Invalid source must still fail before a program is installed.
+for code in 'local =' 'return return' 'break'; do
   echo "$code" > unsupported.lua
   reject ./compiler compile unsupported.lua
   reject ./compiler compile --emit-leng unsupported.lua

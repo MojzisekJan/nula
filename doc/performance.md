@@ -107,13 +107,13 @@ Both interpreters called the hook 208,333 times.
 All 23 unmodified scripts in [tests/bench](../tests/bench) compiled through
 [Leng and GCC](compile.md) and produced the same output as Lua 5.4.9.
 The generated binaries used less median CPU time than Lua in 23 of 23
-programs. The median of the 23 speedups was 2.63×. All 23 executables
-also used fewer median user-mode cycles. A ratio above 1 means the native
-executable finished faster. The Nula interpreter was faster than the
-compiled program on `fields`.
+programs. The median of the 23 speedups was 2.63×. Native execution
+used fewer median user-mode cycles on 23 of 23 programs. A ratio above
+1 means the native executable finished faster. The Nula interpreter was
+faster than the native executable on `fields` and `patterns`.
 
 Times are medians in milliseconds over five rounds, rotating the order of
-the three programs on CPU 0 of an AMD Ryzen 5 40 on 27 December 2026.
+the three programs on CPU 3 of an AMD Ryzen 5 40 on 27 December 2026.
 The Nula column uses the standard dynamically linked CLI built with Nimony.
 The last two columns use the executable produced by `bin/lua compile` with GCC 13.3.0 at `-O3`.
 Compilation time is excluded. `perf stat` measures task-clock including
@@ -121,43 +121,46 @@ process startup. Each run checks exit status, stdout and stderr. These
 microbenchmarks can expose substantial constant folding and loop
 optimizations. Results depend on the machine and system load.
 
-After the final pattern-matching change, all scripts were compiled and
-checked again. The two changed binaries (`patterns` and `unicode`) were
-remeasured for all five rounds with both interpreters. The other 21
-native binaries were byte-identical to their measured versions.
+All five rounds used the same compiler build. The only later changes to
+the compiler concerned closing suspended coroutines and the depth limit
+for close handlers. None of these benchmarks calls `coroutine.close` or
+uses to-be-closed locals. Other test and build jobs ran on separate
+logical CPUs during part of the measurement. The
+[compatibility checks](compile.md#compatibility-checks-and-limitations)
+use a separate, unoptimized build to reduce compilation time.
 
 | Script | Lua ms | Nula ms | Native ms | Lua / native |
 |---|---:|---:|---:|---:|
-| `building` | 230.76 | 112.19 | 93.40 | 2.47× |
-| `bytes` | 397.00 | 324.37 | 184.22 | 2.16× |
-| `closures` | 221.15 | 214.09 | 0.99 | 223.05× |
-| `coroutines` | 159.01 | 116.76 | 76.77 | 2.07× |
-| `fib` | 179.57 | 159.79 | 5.06 | 35.45× |
-| `fields` | 351.39 | 283.07 | 305.14 | 1.15× |
-| `files` | 333.45 | 297.38 | 217.09 | 1.54× |
-| `float` | 107.58 | 97.32 | 14.82 | 7.26× |
-| `garbage` | 369.85 | 309.20 | 250.60 | 1.48× |
-| `inserts` | 531.02 | 419.12 | 3.88 | 136.84× |
-| `integers` | 337.92 | 280.74 | 25.39 | 13.31× |
-| `iterators` | 451.34 | 343.07 | 92.36 | 4.89× |
-| `joining` | 548.40 | 247.56 | 192.08 | 2.85× |
-| `metamethods` | 589.11 | 593.69 | 483.99 | 1.22× |
-| `methods` | 479.43 | 466.79 | 367.23 | 1.31× |
-| `patterns` | 41.17 | 31.35 | 30.07 | 1.37× |
-| `protected` | 576.70 | 334.84 | 135.19 | 4.27× |
-| `recursion` | 391.84 | 331.73 | 7.20 | 54.43× |
-| `sieve` | 207.48 | 158.80 | 7.36 | 28.17× |
-| `sorting` | 889.56 | 572.11 | 338.85 | 2.63× |
-| `strings` | 307.28 | 92.89 | 89.68 | 3.43× |
-| `unicode` | 453.90 | 407.80 | 219.71 | 2.07× |
-| `varargs` | 432.18 | 406.23 | 265.77 | 1.63× |
+| `building` | 349.16 | 147.84 | 120.65 | 2.89× |
+| `bytes` | 515.02 | 399.66 | 336.70 | 1.53× |
+| `closures` | 234.59 | 234.78 | 1.12 | 209.54× |
+| `coroutines` | 205.57 | 151.39 | 78.78 | 2.61× |
+| `fib` | 212.40 | 181.42 | 7.65 | 27.75× |
+| `fields` | 388.86 | 321.95 | 323.25 | 1.20× |
+| `files` | 342.71 | 305.87 | 240.67 | 1.42× |
+| `float` | 121.81 | 106.08 | 15.12 | 8.06× |
+| `garbage` | 471.83 | 358.40 | 312.15 | 1.51× |
+| `inserts` | 439.86 | 367.96 | 2.99 | 147.29× |
+| `integers` | 306.05 | 257.22 | 24.91 | 12.29× |
+| `iterators` | 391.92 | 307.77 | 142.08 | 2.76× |
+| `joining` | 472.32 | 214.55 | 179.65 | 2.63× |
+| `metamethods` | 509.58 | 490.51 | 313.94 | 1.62× |
+| `methods` | 400.64 | 365.57 | 224.03 | 1.79× |
+| `patterns` | 38.94 | 28.10 | 33.52 | 1.16× |
+| `protected` | 891.14 | 321.34 | 134.41 | 6.63× |
+| `recursion` | 347.85 | 326.07 | 6.52 | 53.32× |
+| `sieve` | 206.23 | 164.69 | 6.16 | 33.46× |
+| `sorting` | 568.96 | 399.20 | 206.87 | 2.75× |
+| `strings` | 160.68 | 69.69 | 61.54 | 2.61× |
+| `unicode` | 349.88 | 286.25 | 219.34 | 1.60× |
+| `varargs` | 342.52 | 306.47 | 201.61 | 1.70× |
 
 To reproduce the native measurements, run the following from the project root.
 The CSV contains the individual rounds and user-mode cycle counts.
 
 ```sh
 tools/build-compiler.sh
-taskset -c 0 tests/bench-compile.sh /path/to/lua bin/lua > native.csv
+taskset -c 3 tests/bench-compile.sh /path/to/lua bin/lua > native.csv
 ```
 
 ## Memory

@@ -24,7 +24,7 @@ type
 
   Lexer* = object
     src: string
-    pos: int
+    pos*: int
     cur: int            ## the current character, -1 at the end
     line*: int
     lastLine*: int      ## line of the last token that was used

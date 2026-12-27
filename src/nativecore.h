@@ -11,13 +11,47 @@
 #include <ctype.h>
 #include <setjmp.h>
 #include <unistd.h>
-
+#include <locale.h>
+#include <sys/resource.h>
+#ifdef __OPTIMIZE__
+#define FAST static inline __attribute__((always_inline))
+#else
+#define FAST static inline
+#endif
 typedef NI64 W;
+static W located(W value);
+static const char *programName;
+static W messageWithTrace(W value);
+static _Noreturn void uncaught(W value);
+static _Noreturn void failAt(const char *msg);
+static W runClosers(W depth,W error);
+static W runClosersHandled(W depth,W error,W handler);
+static W closeDepth, closeStack, sourceLine;
+static const char *sourcePath;
+static int nonYieldable;
+/* Native callbacks and Lua-to-Lua calls have independent limits. The
+ * latter consume register slots, not a platform-dependent byte count. */
+enum { NATIVE_LIMIT=198, HANDLER_RESERVE=5000 };
+static int nativeDepth;
+static unsigned registerBase;
+static int overflowed;
+static W callKind, callName;
+static W nextIterator, indexIterator, packN;
+static uintptr_t stackBottom;
+static W parseNumber(W x);
+static W needInteger(const char *fn,int i,W n,W *a);
+static _Noreturn void typeFailure(const char *op,W v);
+static W meta(W x,const char *name);
+static W stringMeta, fileMeta, fileMetaOverrides;
+static W numberMeta, booleanMeta, nilMeta, functionMeta, threadMeta, lightMeta;
+static int warningOn;
+static void markExtra(void);
+static void releaseFile(W v);
 typedef W (*Body)(W, W, W *);
 enum { NIL = 0, NO = 2, YES = 6 };
 enum { INT, FLOAT, STR, TABLE, FN, CELL, FILEOBJ, THREAD, ITER, SCRATCH };
 typedef struct Obj Obj;
-typedef struct { W k, v; } Entry;
+typedef struct { W k, v; size_t next; } Entry;
 struct Obj {
   Obj *next;
   int type, marked;
@@ -27,20 +61,55 @@ typedef struct { Obj h; size_t len; unsigned hash, room; char data[]; } Str;
 typedef struct {
   Obj h;
   W meta, *array;
-  size_t capacity, length, size, used;
+  size_t capacity, length, size, freeIndex;
   Entry *map;
   /* Small records and short lists avoid a second allocation. */
-  union { Entry small[8]; W items[4]; };
+  union {
+    Entry small[4];
+    struct { Entry reserved[2]; W items[4]; };
+  };
   W index;
+  uint64_t finalizer;
 } Table;
-typedef struct { Obj h; Body fn; int n, direct; W env[]; } Closure;
+typedef struct {
+  Obj h;
+  Body fn;
+  int n, direct;
+#ifdef NULA_DYNAMIC_LOAD
+  struct CompiledUnit *owner;
+#endif
+  W env[];
+} Closure;
+#ifdef NULA_DYNAMIC_LOAD
+static W deferredBody(W,W,W*);
+static W d_numberChunk(W,W,W*);
+static void materialize(W fn);
+static void dropCompiled(W fn);
+static void trimCompiled(void);
+#endif
 typedef struct { Obj h; union { W i; double f; FILE *file; }; } Box;
 typedef struct { Obj h; W a,b,pos,extra; } Iter;
-typedef struct Trap { struct Trap *outer; jmp_buf jump; } Trap;
+typedef struct TraceFrame {
+  struct TraceFrame *previous;
+  W fn, kind, name, line, count, *args;
+  int tail;
+  W nlocals, *locals, unwound;
+  const char *path;
+} TraceFrame;
+static TraceFrame *traceTop;
+static __attribute__((noinline)) W debugLocals(W count,W *slots) {
+  if (traceTop) {
+    traceTop->nlocals=count;
+    traceTop->locals=slots;
+  }
+  return NIL;
+}
+typedef struct Trap { struct Trap *outer; TraceFrame *trace; int preserve; jmp_buf jump; } Trap;
+static void saveFailureTrace(Trap *target);
 static Trap *trap;
 static W thrown;
 static Obj *heap;
-static size_t allocated, limit = 4194304;
+static size_t allocated, limit = 524288;
 static W library, methods, filemethods;
 static W *constants;
 static W nconstants;
@@ -140,12 +209,18 @@ static W bytes(const char *s, size_t len) {
 static W text(const char *s) { return bytes(s,strlen(s)); }
 static _Noreturn void raiseval(W x) {
   thrown = x;
-  if (trap) longjmp(trap->jump,1);
-  fprintf(stderr,"%s\n",IS(x,STR) ? S(x)->data : "unhandled error");
-  exit(1);
+  if (trap) {
+#ifdef NULA_TRACE_FRAMES
+    if (trap->preserve && !overflowed) saveFailureTrace(trap);
+#endif
+    traceTop=trap->trace;
+    longjmp(trap->jump,1);
+  }
+  uncaught(x);
 }
 static _Noreturn void fail(const char *s) { raiseval(text(s)); }
 static W asint(W x) {
+  if (IS(x,STR)) x=parseNumber(x);
   if (tag(x) == INT) return unbox(x);
   if (IS(x,FLOAT)) {
     double d = B(x)->f;
@@ -156,12 +231,8 @@ static W asint(W x) {
 static double number(W x) {
   if (tag(x)==INT) return (double)unbox(x);
   if (IS(x,FLOAT)) return B(x)->f;
-  if (IS(x,STR)) {
-    char *end;
-    double d = strtod(S(x)->data,&end);
-    if (end != S(x)->data && !*end) return d;
-  }
-  fail("number expected");
+  if (IS(x,STR)) { W v=parseNumber(x); if (v) return number(v); }
+  typeFailure("perform arithmetic on",x);
 }
 static const char *typenameof(W x) {
   if (x==NIL) return "nil";
@@ -171,9 +242,56 @@ static const char *typenameof(W x) {
     case TABLE: return "table";
     case FN: return "function";
     case THREAD: return "thread";
-    case FILEOBJ: return "userdata";
+    case FILEOBJ: case CELL: return "userdata";
     default: return "boolean";
   }
+}
+static _Noreturn void badarg(const char *fn,int index,const char *why) {
+  char message[512];
+  if (sourceLine && callKind) {
+    fn=S(callName)->data;
+    if (callKind==1 && --index==0) {
+      snprintf(message,sizeof message,"calling '%s' on bad self (%s)",fn,why);
+      failAt(message);
+    }
+  }
+  snprintf(message,sizeof message,"bad argument #%d to '%s' (%s)",index,fn,why);
+  failAt(message);
+}
+static _Noreturn void expected(const char *fn,int index,const char *type,W n,W *a) {
+  char why[256];
+  snprintf(why,sizeof why,"%s expected, got %s",type,index>n ? "no value" : typenameof(a[index-1]));
+  badarg(fn,index,why);
+}
+static const char *objectName(W x) {
+  W name=meta(x,"__name");
+  return IS(name,STR) ? S(name)->data : typenameof(x);
+}
+/* Expressions carry descriptions of their operands in a single literal.
+ * Only error paths decode these NUL-separated suffixes. */
+static const char *originAt(W origins,int pos) {
+  if (!origins) return "";
+  const char *s=S(origins)->data;
+  for (int i=0;i<pos;i++) s+=strlen(s)+1;
+#ifdef NULA_DYNAMIC_LOAD
+  if (sourceLine<0) {
+    if (!strncmp(s," (local '",9)) return "";
+    if (!strncmp(s," (global '",10)) {
+      static char field[512];
+      snprintf(field,sizeof field," (field '%s",s+10);
+      return field;
+    }
+  }
+#endif
+  return s;
+}
+static _Noreturn void operandError(const char *op,W value,W origins,int pos) {
+  char msg[512];
+  snprintf(msg,sizeof msg,"attempt to %s a %s value%s",op,objectName(value),originAt(origins,pos));
+  failAt(msg);
+}
+static _Noreturn void typeFailure(const char *op,W v) {
+  operandError(op,v,NIL,0);
 }
 static const char *decimal(W i,char *buf,size_t *len) {
   uint64_t v=i<0 ? 0-(uint64_t)i : (uint64_t)i;
@@ -193,9 +311,18 @@ static W stringify(W x) {
   }
   else if (IS(x,FLOAT)) {
     snprintf(buf,sizeof buf,"%.14g",B(x)->f);
-    if (!buf[strspn(buf,"-0123456789")]) strcat(buf,".0");
+    if (!buf[strspn(buf,"-0123456789")]) {
+      size_t end=strlen(buf);
+      buf[end]=localeconv()->decimal_point[0];
+      buf[end+1]='0';
+      buf[end+2]=0;
+    }
   } else if (x==YES || x==NO || x==NIL) return text(!x ? "nil" : x==YES ? "true" : "false");
-  else fail("unsupported conversion to string");
+  else if (IS(x,FILEOBJ)) {
+    if (!B(x)->file) return text("file (closed)");
+    snprintf(buf,sizeof buf,"file (%p)",(void *)B(x)->file);
+  }
+  else snprintf(buf,sizeof buf,"%s: %p",objectName(x),PTR(void,x));
   return text(buf);
 }
 static W strval(W x) {
@@ -222,7 +349,17 @@ static W cat(W a, W b) {
 }
 
 /* Results are consumed immediately or snapshotted by the caller. */
-enum { MAXVALUES=65536 };
+enum { MAXVALUES=1000000 };
+/* Lua varargs remain live while a callee expands another result list.
+ * The native result buffer is separate, so check the combined usage.
+ * Native helpers forwarding the same arguments (pcall, resume) do not
+ * own a second copy of the arguments on the Lua stack. */
+static W valueSpace(TraceFrame *frame) {
+  W available=MAXVALUES;
+  for (;frame;frame=frame->previous)
+    if (frame->locals) available-=frame->count;
+  return available;
+}
 static W results[MAXVALUES], nr;
 static W resultAt(W i) { return i<nr ? results[i] : NIL; }
 static W one(W x) { nr=1; return results[0]=x; }
@@ -269,11 +406,11 @@ static W key(W k) {
   if (IS(k,FLOAT)) {
     double f=B(k)->f;
     if (f>=-0x1p63 && f<0x1p63 && f==(W)f) return integer((W)f);
-    if (f!=f) fail("NaN key");
+
   }
   return k;
 }
-static unsigned hashstr(const char *s,size_t n) {
+FAST unsigned hashstr(const char *s,size_t n) {
   unsigned h=2166136261u;
   for (size_t i=0;i<n;i++) h=(h^(unsigned char)s[i])*16777619u;
   return h;
@@ -286,170 +423,485 @@ static unsigned hashkey(W k) {
   uint64_t x=(IS(k,INT)||IS(k,FLOAT)) ? (uint64_t)B(k)->i : (uint64_t)k;
   return (unsigned)((x*11400714819323198485ull)>>32);
 }
-static Entry *slot(Table *t,W k) {
-  size_t i=hashkey(k)&(t->size-1);
-  while (t->map[i].k && t->map[i].k!=k && !same(t->map[i].k,k)) i=(i+1)&(t->size-1);
-  return &t->map[i];
+static size_t home(Table *t,W k) {
+  if (tag(k)==INT) return (uint64_t)unbox(k)%((t->size-1)|1);
+  if (k==YES || k==NO) return (k==YES)&(t->size-1);
+  return hashkey(k)&(t->size-1);
 }
-static void resizeMap(Table *t) {
-  size_t old=t->size;
-  Entry *prev=t->map;
-  if (!old && !t->capacity) {
-    t->size=8;
-    t->map=t->small;
-    return;
+static Entry *slot(Table *t,W k) {
+  if (!t->size) return NULL;
+  Entry *e=t->map+home(t,k);
+  while (e->k!=k && !same(e->k,k)) {
+    if (!e->next) return NULL;
+    e=t->map+e->next-1;
   }
-  t->size=old ? old*2 : 8;
-  t->map=checked(calloc(t->size,sizeof(Entry)));
-  allocated+=(t->size-old)*sizeof(Entry);
-  t->h.bytes+=(t->size-old)*sizeof(Entry);
-  t->used=0;
-  for (size_t i=0;i<old;i++) if (prev[i].v) {
-    *slot(t,prev[i].k)=prev[i];
-    t->used++;
+  return e;
+}
+/* As in tables.nim, displace a colliding entry if it belongs to another
+ * chain. Retain deleted keys for next(), until their positions are reused. */
+static Entry *newEntry(Table *t,W key) {
+  if (!t->size) return NULL;
+  size_t i=home(t,key);
+  Entry *e=t->map+i;
+  if (!e->v) return e;
+  size_t j;
+  do {
+    if (!t->freeIndex) return NULL;
+    j=--t->freeIndex;
+  } while (t->map[j].k);
+  Entry *freeSlot=t->map+j;
+  size_t other=home(t,e->k);
+  if (other!=i) {
+    Entry *prev=t->map+other;
+    while (prev->next!=i+1) prev=t->map+prev->next-1;
+    prev->next=j+1;
+    *freeSlot=*e;
+    e->next=0;
+    return e;
   }
-  if (prev!=t->small) free(prev);
+  freeSlot->next=e->next;
+  e->next=j+1;
+  return freeSlot;
 }
 static inline W raw(W x,W k) {
   Table *t=T(x);
   k=key(k);
   if (tag(k)==INT) {
     W i=unbox(k);
-    if (i>0 && (size_t)i<=t->capacity) return t->array[i-1];
+    if (i>0 && (size_t)i<=t->capacity) {
+      if ((size_t)i>t->length) t->length=i;
+      return t->array[i-1];
+    }
   }
-  return t->size ? slot(t,k)->v : NIL;
+  Entry *e=slot(t,k);
+  return e ? e->v : NIL;
 }
-static void grow(Table *t) {
-  size_t old=t->capacity, cap=old ? old*2 : 4;
-  if (!old && !t->size) {
-    t->capacity=cap;
-    t->array=t->items;
-  } else if (t->array==t->items) {
-    t->array=checked(malloc(cap*sizeof(W)));
-    memcpy(t->array,t->items,old*sizeof(W));
-  } else t->array=checked(realloc(t->array,cap*sizeof(W)));
-  memset(t->array+old,0,(cap-old)*sizeof(W));
-  allocated+=(cap-old)*sizeof(W);
-  t->h.bytes+=(cap-old)*sizeof(W);
-  t->capacity=cap;
-  if (t->size) for (size_t i=old+1;i<=cap;i++) {
-    Entry *e=slot(t,integer(i));
-    t->array[i-1]=e->v;
-    e->v=NIL;
+static void moveEntry(Table *t,W k,W v) {
+  if (tag(k)==INT && unbox(k)>0 && (size_t)unbox(k)<=t->capacity)
+    t->array[unbox(k)-1]=v;
+  else {
+    Entry *e=newEntry(t,k);
+    e->k=k;
+    e->v=v;
   }
+}
+/* The split between the array and the hash, and the length hint,
+ * determine which border # chooses in a sparse list. */
+static void resizeParts(Table *t,size_t count,size_t fields) {
+  Table old=*t;
+  size_t hash=fields ? 1 : 0;
+  while (hash<fields) hash*=2;
+  t->size=t->freeIndex=hash;
+  t->length=t->capacity=count;
+  t->array=!count ? NULL : count<=4 ? t->items : checked(calloc(count,sizeof(W)));
+  if (t->array==t->items) memset(t->array,0,count*sizeof(W));
+  t->map=!hash ? NULL : (t->size<=2 || (!count && t->size<=4)) ? t->small : checked(calloc(t->size,sizeof(Entry)));
+  if (t->map==t->small) memset(t->map,0,sizeof(t->small));
+  allocated-=t->h.bytes;
+  t->h.bytes=sizeof(Table)+(t->array==t->items ? 0 : count*sizeof(W))+
+             (t->map==t->small ? 0 : t->size*sizeof(Entry));
+  allocated+=t->h.bytes;
+  W *array=old.array==t->items ? old.items : old.array;
+  Entry *map=old.map==t->small ? old.small : old.map;
+  size_t common=count<old.capacity ? count : old.capacity;
+  if (common) memcpy(t->array,array,common*sizeof(W));
+  for (size_t i=count;i<old.capacity;i++) if (array[i]) moveEntry(t,integer(i+1),array[i]);
+  for (size_t i=0;i<old.size;i++) if (map[i].v) moveEntry(t,map[i].k,map[i].v);
+  if (old.array!=t->items) free(old.array);
+  if (old.map!=t->small) free(old.map);
+}
+/* Most constructor sizes are known before evaluating the fields.
+ * Allocate once, including inline storage for short lists and records. */
+FAST W sizedTable(W count,W fields) {
+  W x=table();
+  Table *t=T(x);
+  if (count) {
+    t->capacity=t->length=count;
+    t->array=count<=4 ? t->items : checked(calloc(count,sizeof(W)));
+    if (count>4) t->h.bytes+=count*sizeof(W);
+  }
+  if (fields) {
+    size_t size=1;
+    while (size<(size_t)fields) size*=2;
+    t->size=t->freeIndex=size;
+    t->map=(size<=2 || (!count && size<=4)) ? t->small : checked(calloc(size,sizeof(Entry)));
+    if (t->map!=t->small) t->h.bytes+=size*sizeof(Entry);
+  }
+  allocated+=t->h.bytes-sizeof(Table);
+  return x;
+}
+static int sliceOf(size_t index) {
+  return index<=1 ? 0 : 64-__builtin_clzll(index-1);
+}
+static void rehash(Table *t,W extra) {
+  size_t counts[32]={0}, total=0;
+  for (size_t i=0;i<t->capacity;i++) if (t->array[i]) {
+    counts[sliceOf(i+1)]++;
+    total++;
+  }
+  for (size_t i=0;i<=t->size;i++) {
+    if (i<t->size && !t->map[i].v) continue;
+    W k=i<t->size ? t->map[i].k : extra;
+    if (tag(k)==INT && unbox(k)>0 && unbox(k)<=INT_MAX) counts[sliceOf(unbox(k))]++;
+    total++;
+  }
+  size_t cap=0, items=0, used=0;
+  for (int i=0;i<32 && ((size_t)1<<i)/2<total;i++) {
+    size_t n=(size_t)1<<i;
+    used+=counts[i];
+    if (used>n/2) { cap=n; items=used; }
+  }
+  resizeParts(t,cap,total-items);
 }
 static int isIndex(W k) {
   return IS(k,STR) && S(k)->len==7 && !memcmp(S(k)->data,"__index",7);
 }
-static W putraw(W x,W k,W v) {
-  if (!k || !IS(x,TABLE)) fail("invalid table assignment");
+static W putrawSlow(W x,W k,W v) {
+  if (!k) failAt("table index is nil");
+  if (IS(k,FLOAT) && B(k)->f!=B(k)->f) failAt("table index is NaN");
+  if (!IS(x,TABLE)) fail("invalid table assignment");
   Table *t=T(x);
   k=key(k);
-  if (tag(k)==INT) {
-    W i=unbox(k);
-    if (i>0 && (size_t)i<=t->capacity+1) {
-      if ((size_t)i>t->capacity) grow(t);
-      t->array[i-1]=v;
-      if (!v && (size_t)i<=t->length) t->length=i-1;
-      while (t->length<t->capacity && t->array[t->length]) t->length++;
-      return v;
-    }
+  W index=tag(k)==INT ? unbox(k) : 0;
+  if (index>0 && (size_t)index<=t->capacity) {
+    if ((size_t)index>t->length) t->length=index;
+    return t->array[index-1]=v;
   }
-  if (t->used*4>=t->size*3) resizeMap(t);
   if (isIndex(k)) t->index=v;
   Entry *e=slot(t,k);
-  if (!e->k) { e->k=k; t->used++; }
+  if (e) return e->v=v;
+  if (!v) return NIL;
+  e=newEntry(t,k);
+  if (!e) {
+    rehash(t,k);
+    if (index>0 && (size_t)index<=t->capacity) return t->array[index-1]=v;
+    e=newEntry(t,k);
+  }
+  e->k=k;
   return e->v=v;
 }
-static W appendResults(W x,W start) {
-  for (W i=0;i<nr;i++) putraw(x,integer(start+i),results[i]);
+/* Literal constructors already reserve the record slots. An empty
+ * home bucket can be filled without searching a chain twice. */
+FAST W putraw(W x,W k,W v) {
+  if (IS(x,TABLE) && IS(k,STR) && T(x)->size && v) {
+    unsigned h=S(k)->hash;
+    if (!h) h=hashkey(k);
+    Entry *e=T(x)->map+(h&(T(x)->size-1));
+    if (!e->k || e->k==k) {
+      if (isIndex(k)) T(x)->index=v;
+      e->k=k;
+      return e->v=v;
+    }
+  }
+  return putrawSlow(x,k,v);
+}
+static W constructed(W x,W n) {
+  Table *t=T(x);
+  if (n<=0) return x;
+  if ((size_t)n>t->capacity) {
+    size_t fields=0;
+    for (size_t i=0;i<t->size;i++) {
+      W k=t->map[i].k;
+      if (t->map[i].v && (tag(k)!=INT || unbox(k)<1 || unbox(k)>n)) fields++;
+    }
+    resizeParts(t,n,fields);
+  } else if ((size_t)n<t->capacity) {
+    for (size_t i=n;i<t->capacity;i++) if (t->array[i]) return x;
+    t->capacity=t->length=n;
+  }
   return x;
 }
-static W lookup(W x,const char *name) {
-  if (!x || !T(x)->size) return NIL;
+static W appendResults(W x,W start) {
+  Table *t=T(x);
+  W count=start+nr-1;
+  if (!t->size && (size_t)count>=t->capacity) {
+    if ((size_t)count>t->capacity) {
+      if (count<=4) { t->array=t->items; t->capacity=count; }
+      else resizeParts(t,count,0);
+    }
+    t->length=count;
+    if (nr) memcpy(t->array+start-1,results,nr*sizeof(W));
+    return x;
+  }
+  for (W i=0;i<nr;i++) putraw(x,integer(start+i),results[i]);
+  return constructed(x,start+nr-1);
+}
+FAST W lookup(W x,const char *name) {
+  if (!IS(x,TABLE) || !T(x)->size) return NIL;
   Table *t=T(x);
   size_t n=strlen(name), i=hashstr(name,n)&(t->size-1);
   while (t->map[i].k) {
     W k=t->map[i].k;
     if (IS(k,STR) && S(k)->len==n && !memcmp(S(k)->data,name,n)) return t->map[i].v;
-    i=(i+1)&(t->size-1);
+    if (!t->map[i].next) return NIL;
+    i=t->map[i].next-1;
   }
   return NIL;
 }
-static W meta(W x,const char *name) {
-  return IS(x,TABLE) ? lookup(T(x)->meta,name) : NIL;
-}
-static W generalCall(W fn,W count,W *args,W spread) {
-  W method=0;
-  if (!IS(fn,FN)) {
-    method=meta(fn,"__call");
-    if (!IS(method,FN)) fail("function expected");
+static W valueMeta(W x) {
+  switch (tag(x)) {
+    case TABLE: return T(x)->meta;
+    case STR: return stringMeta;
+    case FILEOBJ: {
+      W m=fileMetaOverrides ? raw(fileMetaOverrides,x) : NIL;
+      return m==NO ? NIL : m ? m : fileMeta;
+    }
+    case INT: case FLOAT: return numberMeta;
+    case FN: return functionMeta;
+    case THREAD: return threadMeta;
+    case CELL: return lightMeta;
+    default: return x==NIL ? nilMeta : booleanMeta;
   }
-
-  W extra=spread ? nr : 0, offset=!!method;
+}
+FAST W meta(W x,const char *name) {
+  return lookup(IS(x,TABLE)?T(x)->meta:valueMeta(x),name);
+}
+/* Keep enough space for reporting an error, even under pcall. The
+ * bound follows stackful coroutines when they switch native stacks. */
+enum { TAIL_CALL=10 };
+static int hooksActive;
+static void debugCall(W fn,W count,W *args,int returning);
+static void debugLine(void);
+static inline W hookedBody(W fn,W count,W *args,int tail) {
+#ifdef NULA_DYNAMIC_LOAD
+  if (__builtin_expect(F(fn)->fn==deferredBody || (hooksActive && F(fn)->fn==d_numberChunk),0)) materialize(fn);
+#endif
+#ifdef NULA_NO_HOOKS
+  return F(fn)->fn(fn,count,args);
+#else
+  if (__builtin_expect(hooksActive,0)) debugCall(fn,count,args,tail?2:0);
+  W value=F(fn)->fn(fn,count,args);
+#ifdef NULA_TRACE_FRAMES
+  /* The procedure's slot array no longer exists during a return hook. */
+  traceTop->locals=NULL;
+#endif
+  if (__builtin_expect(hooksActive,0) && value!=TAIL_CALL) debugCall(fn,nr,results,1);
+  return value;
+#endif
+}
+static inline W enterBody(W fn,W count,W *args,int tail) {
+#ifdef NULA_TRACE_FRAMES
+  /* The linked list lives on the actual native stack. No allocation or
+   * tracing is needed in units compiled without the debug library. */
+  W line=sourceLine;
+  const char *path=sourcePath;
+  TraceFrame frame={traceTop,fn,callKind,callName,line,count,args,tail,0,NULL,NIL,path};
+  if (traceTop) { traceTop->line=line; traceTop->path=path; }
+  traceTop=&frame;
+  W value=hookedBody(fn,count,args,tail);
+  traceTop=frame.previous;
+  if (value!=TAIL_CALL) {
+    sourceLine=line;
+    sourcePath=path;
+  }
+  return value;
+#else
+  return hookedBody(fn,count,args,tail);
+#endif
+}
+static W forRemaining(W i,W high,W step) {
+  uint64_t distance=step>0 ? (uint64_t)high-i : (uint64_t)i-high;
+  uint64_t magnitude=step>0 ? (uint64_t)step : 0-(uint64_t)step;
+  return integer((W)(distance/magnitude));
+}
+static W loopHook(W line) {
+#ifndef NULA_NO_HOOKS
+  if (__builtin_expect(hooksActive,0)) {
+    if (sourceLine>=0) sourceLine=line;
+    debugLine();
+  }
+#endif
+  return NIL;
+}
+static W generalCall(W fn,W count,W *args,W spread,W kind,W name) {
+  W extra=spread ? nr : 0;
+  W initial=fn;
+  int offset=0;
+  while (!IS(fn,FN)) {
+    W method=meta(fn,"__call");
+    if (!method) {
+#ifdef NULA_DYNAMIC_LOAD
+      if (sourceLine<0 && kind==2) kind=0;
+      if (sourceLine<0 && kind==5) kind=4;
+#endif
+      if (!kind) typeFailure("call",fn);
+      static const char *role[]={"","method","local","upvalue","field","global","for iterator","metamethod","constant"};
+      char msg[512];
+      snprintf(msg,sizeof msg,"attempt to call a %s value (%s '%s')",objectName(fn),role[kind],S(name)->data);
+      failAt(msg);
+    }
+    if (++offset>2000) failAt("'__call' chain too long");
+    fn=method;
+  }
   W total=count+extra+offset;
+  if (spread && total>valueSpace(traceTop)) failAt("stack overflow");
   if (total>MAXVALUES) fail("too many arguments");
-  W tmp[total+1];
-  tmp[0]=fn;
+  W local[total<256 ? total+1 : 1];
+  W *tmp=total<256 ? local : (W *)(OBJ(allocobj(SCRATCH,sizeof(Obj)+total*sizeof(W)))+1);
+  for (int i=offset;i>0;i--) {
+    tmp[i-1]=initial;
+    if (i>1) initial=meta(initial,"__call");
+  }
   if (count) memcpy(tmp+offset,args,count*sizeof(W));
   if (extra) memcpy(tmp+offset+count,results,extra*sizeof(W));
-  if (method) fn=method;
-  return F(fn)->fn(fn,total,tmp);
+  return enterBody(fn,total,tmp,0);
 }
-static inline __attribute__((always_inline)) W invoke(W fn,W count,W *args,W spread) {
-  if (!spread && IS(fn,FN)) return F(fn)->fn(fn,count,args);
-  return generalCall(fn,count,args,spread);
+/* A tail call returns a reserved tag to its nearest caller. The old
+ * native frame is gone before we call the next function. Use the same
+ * result buffer as return, including a final multivalue argument. */
+static W tailTarget;
+static int luaTarget(W fn);
+static W tailCall(W fn,W count,W *args,W spread,W kind,W name) {
+#ifdef NULA_TRACE_FRAMES
+  /* A call to a C library function leaves its Lua caller visible. */
+  if (IS(fn,FN) && !luaTarget(fn)) {
+    callKind=kind;
+    callName=name;
+    return spread ? generalCall(fn,count,args,spread,kind,name) : enterBody(fn,count,args,0);
+  }
+#endif
+  give(count,args,spread);
+  tailTarget=fn;
+  callKind=kind;
+  callName=name;
+  return TAIL_CALL;
+}
+static __attribute__((noinline)) W dispatchTail(void) {
+  W value;
+  do {
+    W count=nr,fn=tailTarget;
+    W local[count<256 ? count+1 : 1];
+    W *tmp=count<256 ? local : (W *)(OBJ(allocobj(SCRATCH,sizeof(Obj)+count*sizeof(W)))+1);
+    if (count) memcpy(tmp,results,count*sizeof(W));
+    value=IS(fn,FN) ? enterBody(fn,count,tmp,1) : generalCall(fn,count,tmp,0,callKind,callName);
+  } while (value==TAIL_CALL);
+  return value;
+}
+static _Noreturn void stackOverflow(void) {
+  /* Do not materialize a traceback of up to a million frames while
+   * handling exhaustion of the stack itself. */
+  if (overflowed) fail("error in error handling");
+  overflowed=1;
+  failAt("stack overflow");
+}
+FAST W invokeAt(W fn,W count,W *args,W spread,W kind,W name,W slots) {
+  callKind=kind;
+  callName=name;
+  unsigned base=registerBase;
+  if (slots) registerBase=base+slots;
+  if (__builtin_expect(registerBase>=MAXVALUES || (uintptr_t)__builtin_frame_address(0)<stackBottom,0))
+    stackOverflow();
+  W value=(!spread && IS(fn,FN)) ? enterBody(fn,count,args,0) : generalCall(fn,count,args,spread,kind,name);
+  if (__builtin_expect(value==TAIL_CALL,0)) value=dispatchTail();
+  if (slots) registerBase=base;
+  return value;
+}
+FAST W invokeNamed(W fn,W count,W *args,W spread,W kind,W name) {
+  return invokeAt(fn,count,args,spread,kind,name,0);
+}
+FAST W invoke(W fn,W count,W *args,W spread) {
+  if (__builtin_expect(nativeDepth+nonYieldable>=NATIVE_LIMIT,0)) fail("C stack overflow");
+  return invokeNamed(fn,count,args,spread,0,NIL);
 }
 static W call2(W fn,W a,W b) { return invoke(fn,2,(W[]){a,b},0); }
-static W slowGet(W x,W k) {
-  if (IS(x,STR)) return raw(methods,k);
-  if (IS(x,FILEOBJ)) return raw(filemethods,k);
-  for (int i=0;i<128;i++) {
-    if (!IS(x,TABLE)) fail("table expected");
-    W v=raw(x,k);
-    if (v || !T(x)->meta) return v;
-    W fn=T(T(x)->meta)->index;
-    if (!fn) return NIL;
-    if (IS(fn,FN)) return call2(fn,x,k);
-    x=fn;
+static W callMeta(W fn,W a,W b,const char *op) {
+  if (!IS(fn,FN) && !meta(fn,"__call")) {
+    char msg[256];
+    snprintf(msg,sizeof msg,"attempt to call a %s value (metamethod '%s')",objectName(fn),op+2);
+    failAt(msg);
   }
-  fail("index chain too long");
+#ifdef NULA_TRACE_FRAMES
+  return invokeNamed(fn,2,(W[]){a,b},0,7,text(op+2));
+#else
+  return invoke(fn,2,(W[]){a,b},0);
+#endif
 }
-static W slowPut(W x,W k,W v) {
-  for (int i=0;i<128;i++) {
-    if (!IS(x,TABLE)) fail("table expected");
-    if (!T(x)->meta || raw(x,k)) return putraw(x,k,v);
-    W fn=meta(x,"__newindex");
-    if (!fn) return putraw(x,k,v);
-    if (IS(fn,FN)) return invoke(fn,3,(W[]){x,k,v},0);
+static W slowGet(W x,W k,W origins) {
+  for (int i=0;i<2000;i++) {
+    W m=valueMeta(x);
+    if (IS(x,TABLE)) {
+      W v=raw(x,k);
+      if (v || !m) return v;
+    }
+    W fn=m ? T(m)->index : NIL;
+    if (!fn) {
+      if (IS(x,TABLE)) return NIL;
+      operandError("index",x,i==0?origins:NIL,0);
+    }
+    if (IS(fn,FN)) return callMeta(fn,x,k,"__index");
     x=fn;
   }
-  fail("newindex chain too long");
+  failAt("'__index' chain too long; possible loop");
+}
+static W slowPut(W x,W k,W v,W origins) {
+  for (int i=0;i<2000;i++) {
+    if (IS(x,TABLE) && (!T(x)->meta || raw(x,k))) return putraw(x,k,v);
+    W fn=meta(x,"__newindex");
+    if (!fn) {
+      if (IS(x,TABLE)) return putraw(x,k,v);
+      operandError("index",x,i==0?origins:NIL,0);
+    }
+    if (IS(fn,FN)) {
+#ifdef NULA_TRACE_FRAMES
+      return invokeNamed(fn,3,(W[]){x,k,v},0,7,text("newindex"));
+#else
+      return invoke(fn,3,(W[]){x,k,v},0);
+#endif
+    }
+    x=fn;
+  }
+  failAt("'__newindex' chain too long; possible loop");
 }
 /* Most accesses hit an existing array slot or the first hash probe.
  * Check those cases before entering metamethod resolution. */
-#define FAST static inline __attribute__((always_inline))
-FAST W get(W x,W k) {
+/* Literal keys are interned in native chunks. Most method and field
+ * reads can compare the first key by identity and stay on this path
+ * through a chain of table-valued __index entries. */
+FAST Entry *fieldEntry(Table *t,W k,unsigned hash) {
+  if (!t->size) return NULL;
+  Entry *e=t->map+(hash&(t->size-1));
+  for (;;) {
+    W key=e->k;
+    if (key==k) return e;
+    if (IS(key,STR) && S(key)->hash==hash && S(key)->len==S(k)->len &&
+        !memcmp(S(key)->data,S(k)->data,S(k)->len)) return e;
+    if (!e->next) return NULL;
+    e=t->map+e->next-1;
+  }
+}
+FAST W getNamed(W x,W k,W origins) {
   if (IS(x,TABLE)) {
     Table *t=T(x);
     if ((k&1) && (uint64_t)((k>>1)-1)<t->capacity) {
+      if ((size_t)(k>>1)>t->length) t->length=k>>1;
       W v=t->array[(k>>1)-1];
       if (v || !t->meta) return v;
-    } else if (IS(k,STR) && t->size) {
-      Entry *e=slot(t,k);
-      if (e->v || !t->meta) return e->v;
+    } else if (IS(k,STR)) {
+      unsigned h=S(k)->hash;
+      if (!h) h=hashkey(k);
+      for (int i=0;i<2000;i++) {
+        Entry *e=fieldEntry(t,k,h);
+        if (e && e->v) return e->v;
+        if (!t->meta) return NIL;
+        W fn=T(t->meta)->index;
+        if (!fn) return NIL;
+        if (!IS(fn,TABLE)) break;
+        t=T(fn);
+      }
     }
   }
-  return slowGet(x,k);
+  return slowGet(x,k,origins);
 }
-FAST W put(W x,W k,W v) {
-  if (IS(x,TABLE) && IS(k,STR) && T(x)->size && S(k)->hash && !isIndex(k)) {
-    Entry *e=&T(x)->map[S(k)->hash&(T(x)->size-1)];
-    if (e->v && (e->k==k || same(e->k,k))) return e->v=v;
+FAST W get(W x,W k) { return getNamed(x,k,NIL); }
+FAST W putNamed(W x,W k,W origins,W v) {
+  if (IS(x,TABLE) && IS(k,STR) && S(k)->hash && !isIndex(k)) {
+    Entry *e=fieldEntry(T(x),k,S(k)->hash);
+    if (e && e->v) return e->v=v;
   }
-  return slowPut(x,k,v);
+  return slowPut(x,k,v,origins);
 }
-static W binaryMeta(W a,W b,const char *op) {
+FAST W put(W x,W k,W v) { return putNamed(x,k,NIL,v); }
+FAST W binaryMeta(W a,W b,const char *op) {
   W fn=meta(a,op);
   return fn ? fn : meta(b,op);
 }
@@ -457,7 +909,7 @@ static W eq(W a,W b) {
   if (same(a,b)) return YES;
   if (IS(a,TABLE) && IS(b,TABLE)) {
     W fn=binaryMeta(a,b,"__eq");
-    if (fn) return BOOL(truth(call2(fn,a,b)));
+    if (fn) return BOOL(truth(callMeta(fn,a,b,"__eq")));
   }
   return NO;
 }
@@ -469,15 +921,25 @@ static W lt(W a,W b) {
     return BOOL(c<0 || (!c && m<n));
   }
   W fn=binaryMeta(a,b,"__lt");
-  if (fn) return BOOL(truth(call2(fn,a,b)));
+  if (fn) return BOOL(truth(callMeta(fn,a,b,"__lt")));
+  if (tag(a)<INT || tag(a)>FLOAT || tag(b)<INT || tag(b)>FLOAT) {
+    char msg[256];
+    const char *first=objectName(a), *second=objectName(b);
+    if (strcmp(first,second)) snprintf(msg,sizeof msg,"attempt to compare %s with %s",first,second);
+    else snprintf(msg,sizeof msg,"attempt to compare two %s values",first);
+    failAt(msg);
+  }
   long double x=tag(a)==INT ? (long double)unbox(a) : number(a);
   long double y=tag(b)==INT ? (long double)unbox(b) : number(b);
   return BOOL(x<y);
 }
 static W le(W a,W b) {
   W fn=binaryMeta(a,b,"__le");
-  if (fn) return BOOL(truth(call2(fn,a,b)));
+  if (fn) return BOOL(truth(callMeta(fn,a,b,"__le")));
   if ((IS(a,FLOAT) && B(a)->f!=B(a)->f) || (IS(b,FLOAT) && B(b)->f!=B(b)->f)) return NO;
+  if ((tag(a)<INT || tag(a)>FLOAT || tag(b)<INT || tag(b)>FLOAT) &&
+      !(IS(a,STR) && IS(b,STR)) && !binaryMeta(b,a,"__lt"))
+    return lt(a,b); /* Preserve operand order in the diagnostic. */
   return BOOL(!truth(lt(b,a)));
 }
 static W ne(W a,W b) { return BOOL(!truth(eq(a,b))); }
@@ -487,170 +949,446 @@ static W gt(W a,W b) { return lt(b,a); }
  * Do not interpret a leading zero as octal. */
 static W numeric(W x) {
   if (!IS(x,STR)) return x;
-  char *s=S(x)->data, *end;
-  while (isspace((unsigned char)*s)) s++;
-  char *p=s+(*s=='+' || *s=='-');
-  int hex=p[0]=='0' && (p[1]=='x' || p[1]=='X');
-  errno=0;
-  W i=hex ? (W)strtoull(s,&end,16) : strtoll(s,&end,10);
-  if (end!=s && !errno) {
-    while (isspace((unsigned char)*end)) end++;
-    if (end==S(x)->data+S(x)->len) return integer(i);
+  W v=parseNumber(x);
+  if (!v) typeFailure("perform arithmetic on",x);
+  return v;
+}
+static void stringArithmetic(W a,W b,const char *method) {
+  W x=parseNumber(a), y=parseNumber(b);
+  if (!x || !y) {
+    char msg[256];
+    snprintf(msg,sizeof msg,"attempt to %s a '%s' with a '%s'",method+2,objectName(a),objectName(b));
+    failAt(msg);
   }
-  double f=strtod(s,&end);
-  if (s==end) fail("number expected");
-  while (isspace((unsigned char)*end)) end++;
-  if (end!=S(x)->data+S(x)->len) fail("number expected");
-  return real(f);
+  if (tag(x)==INT && tag(y)==INT && !unbox(y)) {
+    if (!strcmp(method,"__idiv")) fail("attempt to divide by zero");
+    if (!strcmp(method,"__mod")) fail("attempt to perform 'n%0'");
+  }
 }
 static W neg(W x) {
   W fn=meta(x,"__unm");
-  if (fn) return call2(fn,x,x);
+  if (fn) return callMeta(fn,x,x,"__unm");
+  if (IS(x,STR)) stringArithmetic(x,x,"__unm");
   x=numeric(x);
   return tag(x)==INT ? integer(-unbox(x)) : real(-number(x));
 }
 static W lnot(W x) { return BOOL(!truth(x)); }
+/* The boundary of a non-sequence can occur after an internal hole. */
+static size_t border(Table *t,size_t lo,size_t hi) {
+  while (hi-lo>1) {
+    size_t mid=(lo+hi)/2;
+    if (t->array[mid-1]) lo=mid; else hi=mid;
+  }
+  return lo;
+}
+static W rawLength(Table *t) {
+  size_t n=t->capacity, hint=t->length;
+  if (hint && !t->array[hint-1]) {
+    size_t b=hint>1 && t->array[hint-2] ? hint-1 : border(t,0,hint);
+    if (!(n&(n-1)) && b>n/2) t->length=b;
+    return b;
+  }
+  if (hint<n) {
+    if (!t->array[hint]) return hint;
+    if (!t->array[n-1]) return t->length=border(t,hint,n);
+  }
+  if (!t->size || !raw(V(t),integer(n+1))) return n;
+  W lo=n ? n : 1, hi=lo;
+  while (hi<LLONG_MAX) {
+    hi=hi>LLONG_MAX/2 ? LLONG_MAX : hi*2;
+    if (!raw(V(t),integer(hi))) break;
+    lo=hi;
+  }
+  while (hi-lo>1) {
+    W mid=lo+(hi-lo)/2;
+    if (raw(V(t),integer(mid))) lo=mid; else hi=mid;
+  }
+  return lo;
+}
 static W length(W x) {
   if (IS(x,STR)) return integer(S(x)->len);
   W fn=meta(x,"__len");
-  if (fn) return call2(fn,x,x);
-  if (!IS(x,TABLE)) fail("length requires table or string");
-  return integer(T(x)->length);
+  if (fn) return callMeta(fn,x,x,"__len");
+  if (!IS(x,TABLE)) typeFailure("get length of",x);
+  return integer(rawLength(T(x)));
 }
 #define ARITH(name,op,method) FAST W name(W a,W b) { \
   if (a & b & 1) return integer((a>>1) op (b>>1)); \
-  if (IS(a,STR) && !IS(b,TABLE)) a=numeric(a); \
-  if (IS(b,STR) && !IS(a,TABLE)) b=numeric(b); \
-  if (tag(a)==INT && tag(b)==INT) return integer(unbox(a) op unbox(b)); \
   W fn=binaryMeta(a,b,method); \
-  if (fn) return call2(fn,a,b); \
+  if (fn) return callMeta(fn,a,b,method); \
+  if (IS(a,STR) || IS(b,STR)) { \
+    stringArithmetic(a,b,method); a=numeric(a); b=numeric(b); \
+  } \
+  if (tag(a)==INT && tag(b)==INT) return integer(unbox(a) op unbox(b)); \
   return real(number(a) op number(b)); }
 ARITH(add,+,"__add")
 ARITH(sub,-,"__sub")
 ARITH(mul,*,"__mul")
 static W divide(W a,W b) {
   W fn=binaryMeta(a,b,"__div");
-  return fn ? call2(fn,a,b) : real(number(a)/number(b));
+  if (fn) return callMeta(fn,a,b,"__div");
+  if (IS(a,STR) || IS(b,STR)) stringArithmetic(a,b,"__div");
+  return real(number(a)/number(b));
 }
 static W floordiv(W a,W b,int mod) {
   W fn=binaryMeta(a,b,mod ? "__mod" : "__idiv");
-  if (fn) return call2(fn,a,b);
+  if (fn) return callMeta(fn,a,b,mod ? "__mod" : "__idiv");
   W x=asint(a), y=asint(b);
-  if (!y) fail("division by zero");
+  if (!y) failAt(mod ? "attempt to perform 'n%0'" : "attempt to divide by zero");
   if (y==-1) return integer(mod ? 0 : -x);
   W r=x%y;
   int adjust=r && ((r<0)!=(y<0));
   return integer(mod ? (adjust?r+y:r) : x/y-adjust);
 }
-FAST W modulo(W a,W b) {
-  if ((a & b & 1) && a>=0 && b>1) return integer((a>>1)%(b>>1));
-  return floordiv(a,b,1);
-}
-static W idiv(W a,W b) { return floordiv(a,b,0); }
-static W concat(W a,W b) {
+static W concatAt(W a,W b,W origins,int pos) {
   W fn=binaryMeta(a,b,"__concat");
-  return fn ? call2(fn,a,b) : cat(a,b);
+  if (fn) return callMeta(fn,a,b,"__concat");
+  if (tag(a)<0 || tag(a)>STR) operandError("concatenate",a,origins,pos);
+  if (tag(b)<0 || tag(b)>STR) operandError("concatenate",b,origins,pos+1);
+  return cat(a,b);
+}
+static W concat(W a,W b) { return concatAt(a,b,NIL,0); }
+static W concatNamed(W a,W b,W origins) { return concatAt(a,b,origins,0); }
+static W catList(W n,W *items);
+static W catListNamed(W n,W *items,W origins) {
+  for (W i=0;i<n;i++) if (tag(items[i])<0 || tag(items[i])>STR) {
+    W value=items[n-1], line=sourceLine;
+    const char *path=sourcePath;
+    for (W j=n-1;j>0;j--) {
+      sourceLine=line;
+      sourcePath=path;
+      value=concatAt(items[j-1],value,origins,j-1);
+    }
+    return value;
+  }
+  return catList(n,items);
+}
+static W lengthNamed(W x,W origins) {
+  if (!IS(x,TABLE) && !IS(x,STR) && !meta(x,"__len"))
+    operandError("get length of",x,origins,0);
+  return length(x);
+}
+static int numericTag(W x) { return tag(x)==INT || tag(x)==FLOAT; }
+static W exactInteger(W x);
+static void checkOperands(W a,W b,W origins,int bits) {
+  if (!bits && (IS(a,STR) || IS(b,STR))) return;
+  const char *op=bits ? "perform bitwise operation on" : "perform arithmetic on";
+  if (!numericTag(a)) operandError(op,a,origins,0);
+  if (!numericTag(b)) operandError(op,b,origins,1);
+  if (bits && (!exactInteger(a) || !exactInteger(b))) {
+    char msg[512];
+    snprintf(msg,sizeof msg,"number%s has no integer representation",originAt(origins,exactInteger(a)?1:0));
+    failAt(msg);
+  }
+}
+static W power(W,W), band(W,W), bor(W,W), bxor(W,W), shiftLeft(W,W), shiftRight(W,W), bnot(W);
+static inline W dynMod(W,W), dynIdiv(W,W);
+#define NAMED_BINARY(op,method,bits) FAST W op##Named(W a,W b,W origins) { \
+  if (!(a&b&1) && (bits || !numericTag(a) || !numericTag(b))) { \
+    W fn=binaryMeta(a,b,method); \
+    if (fn) return callMeta(fn,a,b,method); \
+    checkOperands(a,b,origins,bits); \
+  } \
+  return op(a,b); }
+NAMED_BINARY(add,"__add",0)
+NAMED_BINARY(sub,"__sub",0)
+NAMED_BINARY(mul,"__mul",0)
+NAMED_BINARY(divide,"__div",0)
+NAMED_BINARY(dynMod,"__mod",0)
+NAMED_BINARY(dynIdiv,"__idiv",0)
+NAMED_BINARY(power,"__pow",0)
+NAMED_BINARY(band,"__band",1)
+NAMED_BINARY(bor,"__bor",1)
+NAMED_BINARY(bxor,"__bxor",1)
+NAMED_BINARY(shiftLeft,"__shl",1)
+NAMED_BINARY(shiftRight,"__shr",1)
+#undef NAMED_BINARY
+static W bnotNamed(W x,W origins) {
+  if (!(x&1)) {
+    W fn=meta(x,"__bnot");
+    if (fn) return callMeta(fn,x,x,"__bnot");
+    checkOperands(x,x,origins,1);
+  }
+  return bnot(x);
+}
+static W negNamed(W x,W origins) {
+  if (!numericTag(x)) {
+    W fn=meta(x,"__unm");
+    if (fn) return callMeta(fn,x,x,"__unm");
+    if (!IS(x,STR)) operandError("perform arithmetic on",x,origins,0);
+  }
+  return neg(x);
+}
+static W display(W x) {
+  W fn=meta(x,"__tostring");
+  if (!fn) return stringify(x);
+  nonYieldable++;
+  W v=invoke(fn,1,&x,0);
+  nonYieldable--;
+  if (tag(v)!=STR && tag(v)!=INT && tag(v)!=FLOAT)
+    failAt("'__tostring' must return a string");
+  return stringify(v);
 }
 BUILTIN(print) {
   for (W i=0;i<n;i++) {
-    Str *s=S(stringify(a[i]));
+    Str *s=S(display(a[i]));
     if (i) putchar('\t');
     fwrite(s->data,1,s->len,stdout);
   }
   putchar('\n');
+  fflush(stdout);
   return none();
 }
-BUILTIN(type) { return one(text(typenameof(A(0)))); }
-BUILTIN(tostring) { return one(stringify(A(0))); }
+BUILTIN(type) {
+  if (!n) badarg("type",1,"value expected");
+  return one(text(typenameof(a[0])));
+}
+BUILTIN(tostring) {
+  if (!n) badarg("tostring",1,"value expected");
+  return one(display(a[0]));
+}
+static uint64_t nextFinalizer;
 BUILTIN(setmetatable) {
   W x=A(0), m=A(1);
-  if (!IS(x,TABLE) || (m && !IS(m,TABLE))) fail("table expected");
+  if (!IS(x,TABLE)) expected("setmetatable",1,"table",n,a);
+  if (n<2 || (m && !IS(m,TABLE))) expected("setmetatable",2,"nil or table",n,a);
+  if (T(x)->meta && lookup(T(x)->meta,"__metatable")) failAt("cannot change a protected metatable");
   T(x)->meta=m;
+  if (!T(x)->finalizer && lookup(m,"__gc")) T(x)->finalizer=++nextFinalizer;
   return one(x);
 }
-BUILTIN(error) { raiseval(A(0)); }
+BUILTIN(getmetatable) {
+  if (!n) badarg("getmetatable",1,"value expected");
+  W x=a[0];
+  W t=valueMeta(x);
+  W protectedValue=lookup(t,"__metatable");
+  return one(protectedValue ? protectedValue : t);
+}
+BUILTIN(rawget) {
+  if (!IS(A(0),TABLE)) expected("rawget",1,"table",n,a);
+  if (n<2) badarg("rawget",2,"value expected");
+  return one(raw(a[0],a[1]));
+}
+BUILTIN(rawset) {
+  if (!IS(A(0),TABLE)) expected("rawset",1,"table",n,a);
+  if (n<3) badarg("rawset",3,"value expected");
+  putraw(a[0],a[1],a[2]);
+  return one(a[0]);
+}
+BUILTIN(rawequal) {
+  if (n<2) badarg("rawequal",n+1,"value expected");
+  return one(BOOL(same(a[0],a[1])));
+}
+BUILTIN(rawlen) {
+  W x=A(0);
+  if (IS(x,STR)) return one(integer(S(x)->len));
+  if (IS(x,TABLE)) return one(integer(rawLength(T(x))));
+  expected("rawlen",1,"table or string",n,a);
+}
+BUILTIN(warn) {
+  if (!n) expected("warn",1,"string",n,a);
+  for (W i=0;i<n;i++) if (tag(a[i])<INT || tag(a[i])>STR) expected("warn",i+1,"string",n,a);
+  const char *s=cstr(a[0]);
+  if (n==1 && *s=='@') {
+    if (!strcmp(s,"@on")) warningOn=1;
+    if (!strcmp(s,"@off")) warningOn=0;
+  } else if (warningOn) {
+    fputs("Lua warning: ",stderr);
+    for (W i=0;i<n;i++) fputs(cstr(a[i]),stderr);
+    putc('\n',stderr);
+  }
+  return none();
+}
+BUILTIN(error) {
+  W why=A(0), level=A(1)?needInteger("error",2,n,a):1;
+  if (IS(why,STR) && level>0) {
+    if (level>1) {
+      TraceFrame *frame=traceTop;
+      while (frame && level-->0) frame=frame->previous;
+      sourceLine=frame ? frame->line : 0;
+      if (frame) sourcePath=frame->path;
+    }
+    if (sourceLine>0) why=located(why);
+  }
+  raiseval(why);
+}
 BUILTIN(assert) {
-  if (!truth(A(0))) raiseval(n>1 ? a[1] : text("assertion failed!"));
+  if (!n) badarg("assert",1,"value expected");
+  if (!truth(a[0])) {
+    W why=n>1 ? a[1] : text("assertion failed!");
+    raiseval(IS(why,STR) ? located(why) : why);
+  }
   return give(n,a,0);
 }
-static W protect(W n,W *a,int skip) {
-  Trap frame={.outer=trap};
+static W errorHandler(W fn,W error) {
+  Trap frame={.outer=trap,.trace=traceTop};
+  trap=&frame;
+  int locked=nonYieldable;
+  unsigned base=registerBase;
+  int depth=nativeDepth;
+  volatile W message=error;
+  W result;
+  /* Lua calls the same message handler again if it raises another
+   * error, until it succeeds or reaches the C-call limit. */
+  for (volatile int tried=0;;tried++) {
+    nonYieldable=locked+1;
+    nativeDepth=depth+tried;
+    registerBase=base;
+    if (nativeDepth+nonYieldable>=NATIVE_LIMIT) {
+      result=text("error in error handling");
+      break;
+    }
+    if (!setjmp(frame.jump)) {
+      W arg=message;
+      result=invoke(fn,1,&arg,0);
+      break;
+    }
+    message=thrown;
+  }
+  registerBase=base;
+  nativeDepth=depth;
+  nonYieldable=locked;
+  trap=frame.outer;
+  return result;
+}
+static W protectWithTrace(W n,W *a,int skip,int preserve) {
+  Trap frame={.outer=trap,.trace=traceTop,.preserve=preserve};
+  W depth=closeDepth,line=sourceLine;
+  const char *path=sourcePath;
+  int locked=nonYieldable, previousOverflow=overflowed, nesting=nativeDepth;
+  unsigned base=registerBase;
   trap=&frame;
   if (setjmp(frame.jump)) {
     trap=frame.outer;
-    W error=thrown;
-    if (skip==2) error=invoke(a[1],1,&error,0);
+    nonYieldable=locked;
+    nativeDepth=nesting;
+    registerBase=overflowed && !previousOverflow ? MAXVALUES-HANDLER_RESERVE : base;
+    W error=skip==2 ? errorHandler(a[1],thrown) : thrown;
+    error=runClosersHandled(depth,error,skip==2 ? a[1] : NIL);
+    overflowed=previousOverflow;
+    registerBase=base;
+    nativeDepth=nesting;
+    nonYieldable=locked;
+    sourceLine=line;
+    sourcePath=path;
     return two(NO,error);
   }
-  if (n<skip) fail("missing argument");
+  sourceLine=0;
   invoke(a[0],n-skip,a+skip,0);
   trap=frame.outer;
+  sourceLine=line;
+  sourcePath=path;
   return give(1,(W[]){YES},1);
 }
-BUILTIN(pcall) { return protect(n,a,1); }
+static W protect(W n,W *a,int skip) {
+  return protectWithTrace(n,a,skip,skip==2);
+}
+BUILTIN(pcall) {
+  if (!n) badarg("pcall",1,"value expected");
+  nativeDepth++;
+  W v=protect(n,a,1);
+  nativeDepth--;
+  return v;
+}
 BUILTIN(xpcall) {
-  if (n<2) fail("missing error handler");
-  return protect(n,a,2);
+  if (!IS(A(1),FN)) expected("xpcall",2,"function",n,a);
+  nativeDepth++;
+  W v=protect(n,a,2);
+  nativeDepth--;
+  return v;
 }
 BUILTIN(select) {
   W v=A(0);
   if (IS(v,STR) && S(v)->data[0]=='#') return one(integer(n-1));
-  W i=asint(v);
+  W i=needInteger("select",1,n,a);
   if (i<0) i+=n;
-  if (i<1) fail("index out of range");
+  if (i<1) badarg("select",1,"index out of range");
   return rest(i,n,a);
 }
-BUILTIN(max) {
-  if (!n) fail("value expected");
-  W v=a[0];
-  for (W i=1;i<n;i++) if (truth(lt(v,a[i]))) v=a[i];
-  return one(v);
-}
-static Table *tab(W x) {
-  if (!IS(x,TABLE)) fail("table expected");
-  return T(x);
-}
 BUILTIN(pack) {
-  W t=table();
-  for (W i=0;i<n;i++) putraw(t,integer(i+1),a[i]);
-  putraw(t,text("n"),integer(n));
+  W t=sizedTable(n,1);
+  if (n) memcpy(T(t)->array,a,n*sizeof(W));
+  T(t)->map[0]=(Entry){packN,integer(n),0};
   return one(t);
+}
+static W tablength(W x) {
+  W count=length(x);
+  if (IS(count,STR)) count=parseNumber(count);
+  if (tag(count)==INT) return unbox(count);
+  if (IS(count,FLOAT)) {
+    double d=B(count)->f;
+    if (d>=-0x1p63 && d<0x1p63 && d==(W)d) return (W)d;
+  }
+  failAt("object length is not an integer");
 }
 BUILTIN(unpack) {
   W t=A(0);
-  W i=A(1)?asint(a[1]):1, j=A(2)?asint(a[2]):(W)tab(t)->length;
+  W i=A(1)?needInteger("table.unpack",2,n,a):1;
+  W j=A(2)?needInteger("table.unpack",3,n,a):tablength(t);
   if (j<i) return none();
-  if ((uint64_t)j-(uint64_t)i>=MAXVALUES) fail("too many results");
+  if ((uint64_t)j-(uint64_t)i>=MAXVALUES) failAt("too many results to unpack");
   W count=j-i+1;
-  for (W p=0;p<count;p++) results[p]=get(t,integer(i+p));
+  if (IS(t,TABLE) && !T(t)->meta) {
+    for (W p=0;p<count;p++) results[p]=raw(t,integer(i+p));
+  } else {
+    W block=allocobj(SCRATCH,sizeof(Obj)+count*sizeof(W));
+    W *tmp=(W *)(OBJ(block)+1);
+    for (W p=0;p<count;p++) tmp[p]=get(t,integer(i+p));
+    memcpy(results,tmp,count*sizeof(W));
+  }
   nr=count;
   return resultAt(0);
 }
 BUILTIN(insert) {
-  W t=A(0), end=tab(t)->length+1, pos=n==2 ? end : asint(A(1));
-  if ((n!=2 && n!=3) || pos<1 || pos>end) fail("invalid insertion");
-  for (W i=end;i>pos;i--) putraw(t,integer(i),raw(t,integer(i-1)));
-  putraw(t,integer(pos),a[n-1]);
+  W t=A(0);
+  if (!IS(t,TABLE)) expected("table.insert",1,"table",n,a);
+  W end=(W)((uint64_t)tablength(t)+1);
+  if (n!=2 && n!=3) failAt("wrong number of arguments to 'insert'");
+  W pos=n==2 ? end : needInteger("table.insert",2,n,a);
+  if (n==3 && (pos<1 || pos>end)) badarg("table.insert",2,"position out of bounds");
+  for (W i=end;i>pos;i--) put(t,integer(i),get(t,integer(i-1)));
+  put(t,integer(pos),a[n-1]);
   return none();
 }
 BUILTIN(remove) {
-  W t=A(0), end=tab(t)->length, pos=A(1) ? asint(a[1]) : end;
-  if (pos!=end && (pos<1 || pos>end+1)) fail("invalid removal");
-  W value=raw(t,integer(pos));
-  for (W i=pos;i<end;i++) putraw(t,integer(i),raw(t,integer(i+1)));
-  putraw(t,integer(pos>end ? pos : end),NIL);
+  W t=A(0);
+  if (!IS(t,TABLE)) expected("table.remove",1,"table",n,a);
+  W end=tablength(t), pos=A(1) ? needInteger("table.remove",2,n,a) : end;
+  if (pos!=end && (pos<1 || pos>end+1)) badarg("table.remove",2,"position out of bounds");
+  W value=get(t,integer(pos));
+  for (W i=pos;i<end;i++) put(t,integer(i),get(t,integer(i+1)));
+  put(t,integer(pos>end ? pos : end),NIL);
   return one(value);
 }
+BUILTIN(move) {
+  W src=A(0), from=needInteger("table.move",2,n,a);
+  W last=needInteger("table.move",3,n,a), to=needInteger("table.move",4,n,a);
+  W dst=A(4)?a[4]:src;
+  if (!IS(src,TABLE)) expected("table.move",1,"table",n,a);
+  if (!IS(dst,TABLE)) expected("table.move",5,"table",n,a);
+  if (last<from) return one(dst);
+  uint64_t span=(uint64_t)last-(uint64_t)from;
+  if (span>=LLONG_MAX) badarg("table.move",3,"too many elements to move");
+  if (to>LLONG_MAX-(W)span) badarg("table.move",4,"destination wrap around");
+  int backward=to>from && to<=last && truth(eq(src,dst));
+  for (W i=0;i<=(W)span;i++) {
+    W k=backward ? (W)span-i : i;
+    put(dst,integer(to+k),get(src,integer(from+k)));
+  }
+  return one(dst);
+}
 BUILTIN(next) {
-  Table *t=tab(A(0));
+  if (!IS(A(0),TABLE)) expected("next",1,"table",n,a);
+  Table *t=T(a[0]);
   W k=key(A(1));
   size_t array=0, map=0;
   if (k) {
     if (tag(k)==INT && unbox(k)>0 && (size_t)unbox(k)<=t->capacity) array=unbox(k);
     else {
-      if (!t->size || !slot(t,k)->k) fail("invalid key to next");
+      Entry *e=slot(t,k);
+      if (!e) failAt("invalid key to 'next'");
       array=t->capacity;
-      map=slot(t,k)-t->map+1;
+      map=e-t->map+1;
     }
   }
   for (;array<t->capacity;array++) if (t->array[array]) return two(integer(array+1),t->array[array]);
@@ -658,33 +1396,126 @@ BUILTIN(next) {
   return one(NIL);
 }
 BUILTIN(inext) {
-  W k=integer(asint(A(1))+1), v=get(A(0),k);
+  W k=integer(needInteger("for iterator",2,n,a)+1), line=sourceLine;
+  nonYieldable++;
+  sourceLine=0;
+  W v=get(A(0),k);
+  sourceLine=line;
+  nonYieldable--;
   return v ? two(k,v) : one(NIL);
 }
 BUILTIN(pairs) {
+  if (!n) badarg("pairs",1,"value expected");
   W x=A(0), fn=meta(x,"__pairs");
-  if (fn) return invoke(fn,1,&x,0);
-  return give(3,(W[]){closure(d_next,0),x,NIL},0);
+  if (fn) {
+    invoke(fn,1,&x,0);
+    W k=resultAt(0), s=resultAt(1), v=resultAt(2);
+    return give(3,(W[]){k,s,v},0);
+  }
+  return give(3,(W[]){nextIterator,x,NIL},0);
 }
 BUILTIN(ipairs) {
-  return give(3,(W[]){closure(d_inext,0),A(0),integer(0)},0);
+  if (!n) badarg("ipairs",1,"value expected");
+  return give(3,(W[]){indexIterator,A(0),integer(0)},0);
 }
-static int compare(const void *p,const void *q,void *context) {
-  W x=*(const W *)p,y=*(const W *)q, fn=V(context);
-  if (truth(fn ? call2(fn,x,y) : lt(x,y))) return -1;
-  return truth(fn ? call2(fn,y,x) : lt(y,x));
+/* Quicksort follows the order of reads, comparator calls and writes in
+ * tablib.nim. A callback can change the table or trigger a metamethod. */
+static int before(W fn,W x,W y) {
+  return truth(fn ? call2(fn,x,y) : lt(x,y));
+}
+static void orderRange(W t,W fn,W lo,W hi,W seed) {
+  while (lo<hi) {
+    W a=get(t,integer(lo)), b=get(t,integer(hi));
+    if (before(fn,b,a)) {
+      put(t,integer(lo),b);
+      put(t,integer(hi),a);
+    }
+    if (hi-lo==1) return;
+    W q=(hi-lo)/4;
+    W p=hi-lo<100 || !seed ? (hi+lo)/2 : lo+q+seed%(q*2);
+    W mid=get(t,integer(p));
+    a=get(t,integer(lo));
+    if (before(fn,mid,a)) {
+      put(t,integer(p),a);
+      put(t,integer(lo),mid);
+    } else {
+      b=get(t,integer(hi));
+      if (before(fn,b,mid)) {
+        put(t,integer(p),b);
+        put(t,integer(hi),mid);
+      }
+    }
+    if (hi-lo==2) return;
+    W pivot=get(t,integer(p));
+    put(t,integer(p),get(t,integer(hi-1)));
+    put(t,integer(hi-1),pivot);
+    W i=lo, j=hi-1;
+    for (;;) {
+      a=get(t,integer(++i));
+      while (before(fn,a,pivot)) {
+        if (i==hi-1) failAt("invalid order function for sorting");
+        a=get(t,integer(++i));
+      }
+      b=get(t,integer(--j));
+      while (before(fn,pivot,b)) {
+        if (j<i) failAt("invalid order function for sorting");
+        b=get(t,integer(--j));
+      }
+      if (j<i) break;
+      put(t,integer(i),b);
+      put(t,integer(j),a);
+    }
+    put(t,integer(hi-1),a);
+    put(t,integer(i),pivot);
+    W smaller;
+    if (i-lo<hi-i) {
+      smaller=i-lo;
+      orderRange(t,fn,lo,i-1,seed);
+      lo=i+1;
+    } else {
+      smaller=hi-i;
+      orderRange(t,fn,i+1,hi,seed);
+      hi=i-1;
+    }
+    if ((hi-lo)/128>smaller) seed=(seed*25214903917LL+11)&0xfffffff;
+  }
 }
 BUILTIN(sort) {
-  Table *t=tab(A(0));
-  W fn=A(1);
-  if (fn && !IS(fn,FN)) fail("function expected");
-  size_t len=t->length;
-  if (len>1) {
-    W tmp=allocobj(SCRATCH,sizeof(Box)+sizeof(W)*len);
-    W *copy=(W *)(B(tmp)+1);
-    memcpy(copy,t->array,len*sizeof(W));
-    qsort_r(copy,len,sizeof(W),compare,PTR(void,fn));
-    memcpy(t->array,copy,len*sizeof(W));
+  W t=A(0), fn=A(1);
+  if (!IS(t,TABLE)) expected("table.sort",1,"table",n,a);
+  W count=tablength(t);
+  if (count>1) {
+    if (count>=INT_MAX) badarg("table.sort",1,"array too big");
+    if (fn && !IS(fn,FN)) expected("table.sort",2,"function",n,a);
+    nonYieldable++;
+    orderRange(t,fn,1,count,0);
+    nonYieldable--;
   }
   return none();
+}
+static W d_collectgarbage(W,W,W*);
+static void installBase(W tablib) {
+  struct rlimit bound;
+  uintptr_t size=8*1024*1024;
+  if (getrlimit(RLIMIT_STACK,&bound)==0 && bound.rlim_cur<size) size=bound.rlim_cur;
+  stackBottom=(uintptr_t)__builtin_frame_address(0)-size+(size<262144?size/2:131072);
+  packN=text("n");
+  hashkey(packN);
+  nextIterator=lookup(library,"next");
+  indexIterator=closure(d_inext,0);
+  stringMeta=table();
+  putraw(stringMeta,text("__index"),methods);
+  fileMeta=table();
+  putraw(fileMeta,text("__index"),filemethods);
+  putraw(fileMeta,text("__name"),text("FILE*"));
+  putraw(tablib,text("move"),closure(d_move,0));
+#define BASE(name) putraw(library,text(#name),closure(d_##name,0))
+  BASE(getmetatable);
+  BASE(rawget);
+  BASE(rawset);
+  BASE(rawlen);
+  BASE(rawequal);
+  BASE(warn);
+  BASE(collectgarbage);
+#undef BASE
 }

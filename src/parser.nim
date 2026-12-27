@@ -212,7 +212,17 @@ proc variable(p: var Parser; name: string; line: int): int32 {.raises.} =
   case resolve(p, p.scopes.len - 1, name, index)
   of mLocal: result = node(p, nLocal, line, index)
   of mUpvalue: result = node(p, nUpval, line, index)
-  of mConstant: result = copyOf(p, p.t.variables[int(index)].constant)
+  of mConstant:
+    # Constants inlined by the parser have no upvalue slot. Remember
+    # which enclosing literals a separately compiled body needs.
+    var f = p.scopes[p.scopes.len-1].fn
+    while f > 0 and index < p.t.functions[f].firstParam:
+      var seen = false
+      for i in 0 ..< p.t.functions[f].outerConstants.len:
+        if p.t.functions[f].outerConstants[i] == index: seen = true
+      if not seen: p.t.functions[f].outerConstants.add index
+      f = p.t.functions[f].parent
+    result = copyOf(p, p.t.variables[int(index)].constant)
   of mGlobal:
     let env = variable(p, "_ENV", line)
     let key = literal(p, nString, vStr(name))
@@ -341,12 +351,16 @@ proc newFunction(p: var Parser; line: int; isVararg: bool): int =
   result = p.t.functions.len
   let parent = if p.scopes.len > 0: p.scopes[p.scopes.len - 1].fn else: -1
   p.t.functions.add Function(parent: parent, firstParam: p.t.variables.len, numParams: 0, isVararg: isVararg, body: 0,
-                             upvalues: @[], line: line, lastLine: 0)
+                             upvalues: @[], line: line, lastLine: 0,
+                             firstByte: 0, endByte: 0, paramLine: 0, methodBody: false, outerConstants: @[])
   p.scopes.add Scope(fn: result, active: @[], visible: @[], pending: @[], blocks: @[])
   openBlock p
 
 proc functionBody(p: var Parser; isMethod: bool; line: int): int32 {.raises.} =
   let f = newFunction(p, line, false)
+  p.t.functions[f].firstByte = p.x.pos
+  p.t.functions[f].paramLine = p.x.line
+  p.t.functions[f].methodBody = isMethod
   expectChar(p, '(')
   if isMethod:
     let self = newVariable(p, "self")
@@ -357,6 +371,7 @@ proc functionBody(p: var Parser; isMethod: bool; line: int): int32 {.raises.} =
   let body = statements(p)
   p.t.functions[f].body = body
   p.t.functions[f].lastLine = p.x.line
+  p.t.functions[f].endByte = p.x.pos
   expectEnd(p, tkFunction, line)
   closeBlock p
   shrink(p.scopes, p.scopes.len - 1)
@@ -608,6 +623,11 @@ proc foldBinary(p: var Parser; op: Operator; a, b: int32): int32 =
 proc foldUnary(p: var Parser; op: Operator; a: int32): int32 =
   var x = vNil()
   result = 0
+  if op == oNot:
+    case kindOf(p,a)
+    of nNil, nFalse: return node(p,nTrue,p.x.lastLine)
+    of nTrue, nString, nNumber: return node(p,nFalse,p.x.lastLine)
+    else: return
   if not numberAt(p, a, x): return
   if op == oNeg:
     if x.kind == kInt: result = literal(p, nNumber, vInt(0'i64 - x.i))
@@ -823,7 +843,14 @@ proc localStatement(p: var Parser): int32 {.raises.} =
   if acceptChar(p, '='): list = expressionList(p, count)
   let last = int(first) + vars - 1
   if count == vars and p.t.variables[last].attrib == atConst:
-    let e = lastOf(p, list)
+    var e = lastOf(p, list)
+    # A literal condition with a known right hand side binds a
+    # compile-time constant without adding a closure slot.
+    while kindOf(p,e) in {nAnd,nOr}:
+      let term = p.t.nodes[int(e)]
+      let lhs = kindOf(p,term.a)
+      if not isConstant(p,term.a) or (lhs in {nNil,nFalse}) != (term.kind == nOr): break
+      e = term.b
     if isConstant(p, e):
       p.t.variables[last].attrib = atConstant
       p.t.variables[last].constant = e

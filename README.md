@@ -43,6 +43,18 @@ It produces a larger executable. Rebuild it to pick up library fixes. This optio
 nimony c --mm:orc -d:release -d:nulaStatic -o:bin/lua-static src/lua.nim
 ```
 
+## Compile a Lua script
+
+On Linux x86-64 the experimental [Lua compiler](doc/compile.md) translates a
+subset of plain Lua through Leng. It produces native executables without the
+Nula runtime and reports unsupported constructs at compile time.
+
+```sh
+tools/build-compiler.sh
+bin/lua compile tests/bench/sieve.lua -o bin/sieve
+bin/sieve
+```
+
 ## Differences from the reference implementation
 
 - There is no C API, so libraries written in C cannot be loaded.

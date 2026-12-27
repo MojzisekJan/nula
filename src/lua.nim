@@ -7,6 +7,9 @@ when defined(linux) and defined(nulaStatic) and not defined(lengi):
   # Keep position independence while avoiding the shared library mappings at startup.
   {.passL: "-static-pie".}
 
+const canCompile = defined(linux) and defined(amd64) and not defined(lengi)
+when canCompile: import compilecmd
+
 import std/cmdline
 import value, tables, state, vm, args, files, chunks
 import baselib, packlib, corolib, tablib, iolib, oslib, strlib, mathlib, utf8lib, debuglib
@@ -320,6 +323,8 @@ proc main(): int =
     showsVersion: false, hasCode: false, ignoresEnvironment: false)
   if o.program.len == 0: o.program = "lua"
   for i in 0 .. paramCount(): o.args.add paramStr(i)
+  when canCompile:
+    if o.args.len > 1 and o.args[1] == "compile": return compileCommand(o.args)
   let bad = readOptions(o)
   if bad > 0:
     showUsage(o, o.args[bad])

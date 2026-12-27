@@ -32,7 +32,7 @@ proc loadChunk*(L: State; src: sink string; source: string; env: Value; error: v
   for i in 0 ..< p.upvals.len: c.up.data[i] = Cell(v: (if i == 0: env else: vNil()))
   result = vClosure(c)
 
-proc withoutFirstComment(src: string): string =
+proc withoutFirstComment*(src: string): string =
   ## Removes the mark of UTF-8, and a first line with `#`, which is for the shell. The newline stays, so the numbers of
   ## the lines are right, but not before a binary chunk.
   var i = 0

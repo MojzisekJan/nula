@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 lua=$(realpath "${1:-bin/lua}")
+ref=$(realpath "${LUA_REFERENCE:-$lua}")
 bench=$(realpath "$(dirname "$0")/bench")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -10,9 +11,10 @@ reject() { if "$@" >log 2>&1; then fail "$@"; fi; }
 
 # Native compilation without any companion library, even at link time.
 cp "$lua" ./compiler
-for name in fib integers sieve float; do
+for f in "$bench"/*.lua; do
+  name=$(basename "$f" .lua)
   ./compiler compile "$bench/$name.lua" -o "$name"
-  "$lua" "$bench/$name.lua" > expected
+  "$ref" "$bench/$name.lua" > expected
   "./$name" > actual
   cmp expected actual
   if nm "$name" | grep -Eq 'nula_|nulaRun|nulaDispatch|NimMain|luaL?_'; then fail "runtime in $name"; fi
@@ -21,6 +23,123 @@ done
 grep -q '(call alloc.0 2000000 1)' sieve.c.nif
 grep -q '(call release.0' sieve.c.nif
 if grep -E 'NimMain|nulaRun|nulaDispatch|nula_op' sieve.c.nif; then fail 'runtime in IR'; fi
+
+cat > tables.lua <<'LUA'
+local p = {1.5, 2.5, 3.5}
+local q = {name = "point", x = 1, y = 2.5, items = p}
+q.x = q.x + 5
+q.y = q.y * 2
+q.items[1] = q.y
+local sum = 0.0
+for i = 1, #p do sum = sum + p[i] end
+print(q.name, q.x, q.y, #q.items, p[1], sum)
+
+local function square(x)
+  local r = {a = x, b = x}
+  return r.a * r.b
+end
+print(square(3), square(4.5))
+local function twice(x)
+  local v = {x, x}
+  local r = {items = v, extra = x}
+  return r.items[1] + r.items[2]
+end
+print(twice(3),twice(1.75))
+
+
+local n = 100
+local dense = {}
+for i = 1, n do dense[i] = i * 2 end
+for i = 1, #dense do dense[i] = dense[i] + 1 end
+print(dense[1], dense[n], #dense)
+
+local v = {}
+for i = 1, 257 do table.insert(v, i + 0.25) end
+for i, x in ipairs(v) do sum = sum + v[i] + x end
+for i = 3, #v, 7 do sum = sum + v[i] end
+while #v > 0 do sum = sum + table.remove(v) end
+print(#v, sum)
+
+local sparse = {}
+sparse[1] = 0
+sparse[3] = 10
+sparse[3] = 11
+local total = 0
+for k, x in pairs(sparse) do total = total + k + x end
+for i, x in ipairs(sparse) do print(i, x) end
+for i = 1, 4 do
+  local a = {}
+  a[i * 3] = i
+  for k, x in pairs(a) do print(k, x) end
+  for k, x in ipairs(a) do print(k, x) end
+end
+local mixed = {}
+for i = 1, 8 do mixed[i * 4] = i mixed[i * 3] = i * 2 end
+for k, x in pairs(mixed) do total = total + k + x end
+print(total)
+LUA
+./compiler compile --emit-leng tables.lua
+grep -q '(object .*slot' tables.c.nif
+grep -q '(array (f 64) 3)' tables.c.nif
+grep -q '(call grow.0' tables.c.nif
+./compiler compile --emit-leng "$bench/inserts.lua" -o inserts.c.nif
+grep -q '(call alloc.0 20000 1)' inserts.c.nif
+
+cat > specialize.lua <<'LUA'
+local function add(a,b) return a+b end
+print(add(1,2), add(4,5), add(1.0,2.0), add(1,2.5))
+LUA
+./compiler compile --emit-leng specialize.lua
+test "$(grep -c '(proc :fn[.]' specialize.c.nif)" = 3
+
+cat > captures.lua <<'LUA'
+local function accumulate(x)
+  local n = x
+  return function(step)
+    n = n + step
+    return n
+  end
+end
+local a, b = accumulate(1), accumulate(9)
+local c = accumulate(0.5)
+print(a(2), b(3), a(4), c(1.5), c(2), b(5))
+local n = 0
+local function bump(k) n = n + k return n end
+local function test() return n + bump(1) end
+local function pair(x,y) return x*10+y end
+print(test(), n)
+n = 0
+print(n, bump(1), n, n + bump(2), n)
+print(pair(n, bump(3)), n, (n) + bump(1), n*2 + bump(1))
+if n == bump(1) then print("yes") else print("no") end
+local function update(x)
+  if x < 0 then return end
+  n = n + x
+end
+update(-1)
+update(3)
+local function identity(s) return s end
+print(identity("100%"), n)
+LUA
+
+cat > tail.lua <<'LUA'
+local function swap(n,a,b)
+  if n > 0 then return swap(n-1,b,a) end
+  return a
+end
+local function fact(n)
+  if n > 1 then return n * fact(n-1) else return 1 end
+end
+print(swap(5000001,10,20), fact(10))
+LUA
+./compiler compile --emit-leng tail.lua
+grep -q '(jmp recur[.]' tail.c.nif
+for name in specialize captures tail tables; do
+  ./compiler compile "$name.lua"
+  "$lua" "$name.lua" > expected
+  "./$name" > actual
+  cmp expected actual
+done
 
 cat > edge.lua <<'LUA'
 #!/usr/bin/env lua
@@ -53,12 +172,129 @@ cmp expected actual
 "$lua" -- compile > actual
 cmp expected actual
 
-for code in 'print(load("return 1")())' 'local t={} local i=1 i=0 t[i]=true' \
-    'local t={} t[0]=true' 'local t={} local alias=t' 'local x=0 x=1.5' 'local ='; do
+# Exercise the general path independently of tests/bench.
+cat > dynamic.lua <<'LUA'
+local function pair(x)
+  local function change(n) x = x + n return x end
+  return change, function() return x end
+end
+local f, g = pair(3)
+local h, k = pair(50)
+print(f(1), h(4), g(), k(), f(-2), g())
+local t = {name="left", [0]=false, [100]=2, [1.0]=1}
+t.self = t
+t[100] = nil
+for i = 1, 150 do t[i] = i end
+print(t[0], t.self.name, t[1], #t, t[100])
+local function values(...) return nil, ..., select("#", ...), ... end
+print(values(1,nil,4))
+local function forward(...) return ... end
+print(select("#",forward()),select("#",(forward())))
+local function protect(x) if x then error({value=7}) end return x,3 end
+print(pcall(protect,false))
+print(xpcall(protect,function(e) return e.value end,true))
+local a, b = {}, {}
+setmetatable(a,{__newindex=function(t,i,v) b[i]=v end, __index=b})
+a[1],a[2]=forward(4,5)
+print(a[1],a[2], "0042"+2, "2.5"+4)
+local s = string.char(0,255,1).."\0x"
+print(#s, s:byte(1,-1))
+print(s:sub(1,2)==string.char(0,255), s:find("\0x",1,true))
+print(("a1 b2"):gsub("(%a)(%d)", "%2%1"))
+print(utf8.len("aλ"),utf8.offset("aλ",-1),utf8.codepoint("aλ",1,-1))
+local co=coroutine.create(function(a,b)
+  local i,j=coroutine.yield(a+b,a-b)
+  return i*j,a,b
+end)
+print(coroutine.resume(co,7,5))
+print(coroutine.resume(co,2,3))
+local pause = coroutine.yield
+local function indirect(x)
+  local v = pause(x+1)
+  return v*2
+end
+local nested = coroutine.wrap(function(x) return indirect(x) end)
+print(nested(7),nested(10))
+local seq = coroutine.wrap(function(lo,hi)
+  for i=lo,hi do
+    if i%2 == 0 then coroutine.yield(i,i+1) end
+    coroutine.yield(-i)
+  end
+  return "done"
+end)
+print(seq(1,4))
+for i=1,6 do print(seq()) end
+local m={__index={answer=42}}
+local obj=setmetatable({},m)
+print(obj.answer)
+m.__index=function(x,k) return k end
+print(obj.answer)
+local mixed = {}
+for i=1,100 do mixed["key"..i]=i mixed[i]=i+1 end
+print(mixed.key13,mixed[99],#mixed)
+local growing = "seed"
+for i=1,130 do growing = growing .. i end
+print(#growing)
+local kept = "unchanged"
+local alias = kept
+for i=1,5 do kept = kept .. i end
+print(alias,kept)
+local function wrap(x) return setmetatable({x=x},{__concat=function(a,b) return a.x .. b end}) end
+print("a" .. 3 .. wrap("b") .. "c" .. 2)
+print(table.concat({"x","y","z"},"-"), table.concat({1,2.0,3},":"))
+print(0x7fffffffffffffff+1, 0x8000000000000000, "0xff"+1)
+local function write(...)
+  local name=os.tmpname()
+  local out=assert(io.open(name,"wb"))
+  out:write(...)
+  out:close()
+  local inp=assert(io.open(name,"rb"))
+  local data=inp:read("a")
+  inp:close()
+  os.remove(name)
+  print(#data,data:byte(1,-1))
+end
+write("a\0",2.0,"\n")
+LUA
+./compiler compile --emit-leng dynamic.lua
+grep -q '(proc :body[.]' dynamic.c.nif
+./compiler compile dynamic.lua
+"$ref" dynamic.lua > expected
+./dynamic > actual
+cmp expected actual
+
+# Unknown globals and syntax errors must also fail in automatic mode.
+for code in 'print(load("return 1")())' 'local =' 'require("module")'; do
   echo "$code" > unsupported.lua
   reject ./compiler compile unsupported.lua
-  test ! -e unsupported
   reject ./compiler compile --emit-leng unsupported.lua
+  test ! -e unsupported
+  test ! -e unsupported.c.nif
+done
+
+# These cases must not enter the unchecked fast path. Some now compile
+# with the general representation when --static-only is omitted.
+
+for code in 'print(load("return 1")())' 'local t={} local i=1 i=0 t[i]=true' \
+    'local function f(n) if n==0 then return 0 end return 1.5 end print(f(2))' \
+    'local function f(x) return function() return x end end local a=f(1) local b=a' \
+    'local function f(x) return function() return x end end local a=f(1) print(a)' \
+    'local function f(a) return a end print(f(1,2))' \
+    'local function f(x) return f(x / 2) end print(f(1))' \
+    'local t={} local i=1 local function f() i=0 end f() t[i]=true' \
+    'local a={1,2.0}' 'local a={1} print(a[2])' 'local a={1} a[1]=1.0' \
+    'local t={x=1} t.y=2' 'local t={x=1} t.x="bad"' 'local t={x=1,x=2}' \
+    'local t={} t[2]=1 print(#t)' 'local t={} t[1]=1 t[2]=1.5' \
+    'local t={} table.insert(t,1) print(table.remove(t))' \
+    'local t={} table.insert(t,1) while #t>0 do print(table.remove(t),table.remove(t)) end' \
+    'local t={} table.insert(t,1) for i,v in ipairs(t) do table.insert(t,1) end' \
+    'local t={} table.insert(t,1) for i=1,#t do i=0 print(t[i]) end' \
+    'local t={} local k=1 t[k*7]=1 local r={a=t} r.a[2]=4' \
+    'local t={} t[0]=true' 'local t={} local alias=t' 'local x=0 x=1.5' 'local ='; do
+  echo "$code" > unsupported.lua
+  reject ./compiler compile --static-only unsupported.lua
+  test ! -e unsupported
+  reject ./compiler compile --static-only --emit-leng unsupported.lua
   test ! -e unsupported.c.nif
 done
 reject ./compiler compile --general compile

@@ -102,6 +102,64 @@ Both interpreters called the hook 208,333 times.
 | `gsub` with a function | 263 | 224 | 0.85 | 0.85 | 695 | 697 | 1.00 |
 | `debug.sethook` with a count | 456 | 343 | 0.75 | 0.76 | 1750 | 1108 | 0.63 |
 
+## Native compilation
+
+All 23 unmodified scripts in [tests/bench](../tests/bench) compiled through
+[Leng and GCC](compile.md) and produced the same output as Lua 5.4.9.
+The generated binaries used less median CPU time than Lua in 23 of 23
+programs. The median of the 23 speedups was 2.63×. All 23 executables
+also used fewer median user-mode cycles. A ratio above 1 means the native
+executable finished faster. The Nula interpreter was faster than the
+compiled program on `fields`.
+
+Times are medians in milliseconds over five rounds, rotating the order of
+the three programs on CPU 0 of an AMD Ryzen 5 40 on 27 December 2026.
+The Nula column uses the standard dynamically linked CLI built with Nimony.
+The last two columns use the executable produced by `bin/lua compile` with GCC 13.3.0 at `-O3`.
+Compilation time is excluded. `perf stat` measures task-clock including
+process startup. Each run checks exit status, stdout and stderr. These
+microbenchmarks can expose substantial constant folding and loop
+optimizations. Results depend on the machine and system load.
+
+After the final pattern-matching change, all scripts were compiled and
+checked again. The two changed binaries (`patterns` and `unicode`) were
+remeasured for all five rounds with both interpreters. The other 21
+native binaries were byte-identical to their measured versions.
+
+| Script | Lua ms | Nula ms | Native ms | Lua / native |
+|---|---:|---:|---:|---:|
+| `building` | 230.76 | 112.19 | 93.40 | 2.47× |
+| `bytes` | 397.00 | 324.37 | 184.22 | 2.16× |
+| `closures` | 221.15 | 214.09 | 0.99 | 223.05× |
+| `coroutines` | 159.01 | 116.76 | 76.77 | 2.07× |
+| `fib` | 179.57 | 159.79 | 5.06 | 35.45× |
+| `fields` | 351.39 | 283.07 | 305.14 | 1.15× |
+| `files` | 333.45 | 297.38 | 217.09 | 1.54× |
+| `float` | 107.58 | 97.32 | 14.82 | 7.26× |
+| `garbage` | 369.85 | 309.20 | 250.60 | 1.48× |
+| `inserts` | 531.02 | 419.12 | 3.88 | 136.84× |
+| `integers` | 337.92 | 280.74 | 25.39 | 13.31× |
+| `iterators` | 451.34 | 343.07 | 92.36 | 4.89× |
+| `joining` | 548.40 | 247.56 | 192.08 | 2.85× |
+| `metamethods` | 589.11 | 593.69 | 483.99 | 1.22× |
+| `methods` | 479.43 | 466.79 | 367.23 | 1.31× |
+| `patterns` | 41.17 | 31.35 | 30.07 | 1.37× |
+| `protected` | 576.70 | 334.84 | 135.19 | 4.27× |
+| `recursion` | 391.84 | 331.73 | 7.20 | 54.43× |
+| `sieve` | 207.48 | 158.80 | 7.36 | 28.17× |
+| `sorting` | 889.56 | 572.11 | 338.85 | 2.63× |
+| `strings` | 307.28 | 92.89 | 89.68 | 3.43× |
+| `unicode` | 453.90 | 407.80 | 219.71 | 2.07× |
+| `varargs` | 432.18 | 406.23 | 265.77 | 1.63× |
+
+To reproduce the native measurements, run the following from the project root.
+The CSV contains the individual rounds and user-mode cycle counts.
+
+```sh
+tools/build-compiler.sh
+taskset -c 0 tests/bench-compile.sh /path/to/lua bin/lua > native.csv
+```
+
 ## Memory
 
 Peak resident memory (RSS) in MiB, measured with GNU time. The static build used less memory in

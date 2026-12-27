@@ -47,7 +47,11 @@ nimony c --mm:orc -d:release -d:nulaStatic -o:bin/lua-static src/lua.nim
 
 On Linux x86-64 the experimental [Lua compiler](doc/compile.md) translates a
 subset of plain Lua through Leng. It produces native executables without the
-Nula runtime and reports unsupported constructs at compile time.
+Nula interpreter or a Lua library. All 23 [benchmark scripts](tests/bench)
+compile without source changes. The compiler specializes stable types and
+can emit native code with tagged values for more dynamic programs. See the
+[measurements](doc/performance.md#native-compilation) and
+[limitations](doc/compile.md#general-native-code).
 
 ```sh
 tools/build-compiler.sh

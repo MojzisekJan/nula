@@ -143,6 +143,24 @@ proc seek*(f: CFile; offset: int64; whence: int): bool =
 
 proc position*(f: CFile): int64 = cFtell(f)
 
+when defined(posix) and not defined(lengi):
+  from std/posix/posix import Stat, fstat, S_ISREG
+  proc descriptor(f: CFile): cint {.importc: "fileno", header: "<stdio.h>".}
+
+proc readRemaining*(f: CFile): string =
+  ## Use the size of a regular file as a hint for read("a"). The stream can still grow or shrink.
+  result = ""
+  when defined(posix) and not defined(lengi):
+    var st {.noinit.}: Stat
+    if fstat(descriptor(f), st) == 0 and S_ISREG(st.st_mode) and int64(st.st_size) > 4096:
+      let pos = position(f)
+      if pos >= 0:
+        # Limit the reservation for sparse files.
+        let size = int(min(int64(st.st_size) - pos, 16'i64 shl 20))
+        if size > 4096 and hasMemory(size): result = newText(size)
+    clearErrno()  # A failed size hint is not a read error.
+  discard readBytes(f, result, high(int))
+
 proc setBuffer*(f: CFile; mode: int; size: int64): bool =
   ## `mode`: 0 none, 1 full, 2 lines.
   let m = if mode == 0: cUnbuffered elif mode == 1: cFullyBuffered else: cLineBuffered

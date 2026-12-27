@@ -1,79 +1,82 @@
 # Speed and memory
 
-nula is compared with the reference implementation, Lua 5.4.9 from [lua.org](https://www.lua.org). Each ratio is
-nula divided by Lua, calculated before rounding. A ratio below 1 means nula needs less.
+The main comparison uses the **optional Linux static PIE build of nula** and the standard dynamically linked
+Lua 5.4.9 from [lua.org](https://www.lua.org). The [linkage comparison](#linkage-comparison) below includes
+the default nula build and a statically linked Lua. Linking changes how many shared library pages count
+towards peak resident memory, particularly in small programs.
 
 ## Speed
 
-In this run nula used fewer user-mode cycles in all 59 programs. The median ratio was 0.73 and the highest was
-0.94. The median ratio for CPU time including kernel work was 0.75, with a maximum of 0.98. Small differences
-can change with processor load. Comparing each program’s median over five rounds also gave lower cycle counts and
-CPU times for nula in all 59 cases. Instructions and memory are reported separately.
+The static build used fewer user-mode cycles in 59 of 59 programs and less CPU time in 59 of 59.
+Each ratio is nula divided by Lua before rounding. The median ratios were 0.73 for cycles and 0.75 for CPU time.
+The highest ratios were 0.97 and 0.98, respectively. Using each program’s median
+over five rounds instead of its minimum gave 59/59 for cycles and 59/59 for CPU time.
 
-The tables give millions of user-mode cycles and instructions. The first 23 programs are in [tests/bench](../tests/bench).
+The tables report millions of user-mode cycles and instructions. CPU time includes work in the kernel.
+The first 23 programs are in [tests/bench](../tests/bench).
 
-| Program | Content | Cycles, Lua | Cycles, nula | Ratio | Instructions, Lua | Instructions, nula | Ratio |
-|---|---|---|---|---|---|---|---|
-| `building` | text built with `string.format` and `table.concat` | 969 | 388 | 0.40 | 1655 | 1045 | 0.63 |
-| `bytes` | `string.byte`, `string.char` and `string.sub` | 1433 | 1062 | 0.74 | 3917 | 3111 | 0.79 |
-| `closures` | creating and calling closures | 813 | 743 | 0.91 | 2568 | 2121 | 0.83 |
-| `coroutines` | switching between coroutines | 599 | 380 | 0.64 | 1224 | 1169 | 0.96 |
-| `fib` | recursive calls | 661 | 595 | 0.90 | 1731 | 1414 | 0.82 |
-| `fields` | counting words in a table | 1298 | 1060 | 0.82 | 3301 | 2561 | 0.78 |
-| `files` | writing and reading files | 1057 | 899 | 0.85 | 2126 | 2107 | 0.99 |
-| `float` | arithmetic with floats | 419 | 377 | 0.90 | 1466 | 1276 | 0.87 |
-| `garbage` | many small tables that are dropped | 1136 | 1001 | 0.88 | 1456 | 1159 | 0.80 |
-| `inserts` | appending to tables | 1440 | 1118 | 0.78 | 3405 | 2602 | 0.76 |
-| `integers` | integer and bit operations | 941 | 860 | 0.91 | 3301 | 2573 | 0.78 |
-| `iterators` | iterators written in Lua, one around the other | 1283 | 1028 | 0.80 | 3888 | 2846 | 0.73 |
-| `joining` | `table.concat` and `..` | 1474 | 670 | 0.45 | 3486 | 1831 | 0.53 |
-| `metamethods` | operators defined by metatables | 1661 | 1564 | 0.94 | 4390 | 3962 | 0.90 |
-| `methods` | method calls on objects | 1334 | 1190 | 0.89 | 4160 | 3399 | 0.82 |
-| `patterns` | `gsub`, `gmatch` and `find` | 130 | 95 | 0.73 | 331 | 282 | 0.85 |
-| `protected` | `pcall`, `error` and messages | 1553 | 1014 | 0.65 | 3467 | 2899 | 0.84 |
-| `recursion` | deep recursion | 1204 | 1032 | 0.86 | 3399 | 3025 | 0.89 |
-| `sieve` | reading and writing arrays | 573 | 440 | 0.77 | 916 | 676 | 0.74 |
-| `sorting` | `table.sort` | 1801 | 1219 | 0.68 | 2701 | 1660 | 0.61 |
-| `strings` | joining strings | 960 | 341 | 0.36 | 1167 | 535 | 0.46 |
-| `unicode` | the library `utf8` | 1774 | 1552 | 0.87 | 3384 | 3034 | 0.90 |
-| `varargs` | functions with `...` | 1337 | 1096 | 0.82 | 3564 | 3088 | 0.87 |
+| Program | Content | Lua cycles M | nula cycles M | Cycles ratio | CPU ratio | Lua instructions M | nula instructions M | Instructions ratio |
+|---|---|---|---|---|---|---|---|---|
+| `building` | text built with `string.format` and `table.concat` | 887 | 394 | 0.44 | 0.45 | 1655 | 1045 | 0.63 |
+| `bytes` | `string.byte`, `string.char` and `string.sub` | 1389 | 1082 | 0.78 | 0.77 | 3918 | 3111 | 0.79 |
+| `closures` | creating and calling closures | 803 | 732 | 0.91 | 0.91 | 2568 | 2121 | 0.83 |
+| `coroutines` | switching between coroutines | 589 | 374 | 0.63 | 0.65 | 1224 | 1133 | 0.93 |
+| `fib` | recursive calls | 637 | 573 | 0.90 | 0.90 | 1731 | 1414 | 0.82 |
+| `fields` | counting words in a table | 1140 | 966 | 0.85 | 0.89 | 3247 | 2561 | 0.79 |
+| `files` | writing and reading files | 978 | 816 | 0.83 | 0.82 | 2126 | 2096 | 0.99 |
+| `float` | arithmetic with floats | 383 | 358 | 0.94 | 0.94 | 1466 | 1276 | 0.87 |
+| `garbage` | many small tables that are dropped | 1160 | 820 | 0.71 | 0.74 | 1456 | 1159 | 0.80 |
+| `inserts` | appending to tables | 1370 | 1148 | 0.84 | 0.84 | 3405 | 2601 | 0.76 |
+| `integers` | integer and bit operations | 936 | 861 | 0.92 | 0.92 | 3302 | 2573 | 0.78 |
+| `iterators` | iterators written in Lua, one around the other | 1258 | 1035 | 0.82 | 0.84 | 3888 | 2845 | 0.73 |
+| `joining` | `table.concat` and `..` | 1426 | 650 | 0.46 | 0.46 | 3486 | 1831 | 0.53 |
+| `metamethods` | operators defined by metatables | 1664 | 1616 | 0.97 | 0.98 | 4388 | 3962 | 0.90 |
+| `methods` | method calls on objects | 1368 | 1188 | 0.87 | 0.87 | 4187 | 3398 | 0.81 |
+| `patterns` | `gsub`, `gmatch` and `find` | 129 | 91 | 0.70 | 0.72 | 331 | 282 | 0.85 |
+| `protected` | `pcall`, `error` and messages | 1491 | 1033 | 0.69 | 0.70 | 3562 | 2905 | 0.82 |
+| `recursion` | deep recursion | 1153 | 1022 | 0.89 | 0.89 | 3399 | 3025 | 0.89 |
+| `sieve` | reading and writing arrays | 553 | 443 | 0.80 | 0.81 | 916 | 676 | 0.74 |
+| `sorting` | `table.sort` | 1628 | 1163 | 0.71 | 0.73 | 2701 | 1660 | 0.61 |
+| `strings` | joining strings | 547 | 245 | 0.45 | 0.47 | 1167 | 534 | 0.46 |
+| `unicode` | the library `utf8` | 1316 | 1136 | 0.86 | 0.85 | 3384 | 3034 | 0.90 |
+| `varargs` | functions with `...` | 1308 | 1093 | 0.84 | 0.85 | 3561 | 3088 | 0.87 |
 
 ### Libraries
 
-Each of the 30 libraries processed a large input. Their median cycle ratio was 0.63.
+Each of the 30 libraries processed a large input. Their median cycle ratio was 0.67.
 
-| Library | Content | Cycles, Lua | Cycles, nula | Ratio |
-|---|---|---|---|---|
-| [markdown](https://github.com/mpeterv/markdown) | Markdown to HTML | 2312 | 551 | 0.24 |
-| [lua-yaml](https://github.com/exosite/lua-yaml) | YAML | 6125 | 1601 | 0.26 |
-| [lua-xmlparser](https://github.com/jonathanpoelen/lua-xmlparser) | XML | 379 | 149 | 0.39 |
-| [lua-csv](https://github.com/geoffleyland/lua-csv) | CSV | 372 | 184 | 0.50 |
-| [lua-css-parser](https://github.com/michal-h21/lua-css-parser) | CSS | 208 | 105 | 0.50 |
-| [LuaMinify](https://github.com/stravant/LuaMinify) | shortens Lua code | 3677 | 1868 | 0.51 |
-| [lbase64](https://github.com/iskolbin/lbase64) | Base64 | 485 | 246 | 0.51 |
-| [inifile](https://github.com/bartbes/inifile) | INI files | 753 | 415 | 0.55 |
-| [msgpack](https://github.com/kieselsteini/msgpack) | MessagePack | 447 | 249 | 0.56 |
-| [ftcsv](https://github.com/FourierTransformer/ftcsv) | CSV | 480 | 274 | 0.57 |
-| [jsmn.lua](https://github.com/zserge/jsmn.lua) | JSON | 675 | 404 | 0.60 |
-| [lua-htmlparser](https://github.com/msva/lua-htmlparser) | HTML | 2500 | 1524 | 0.61 |
-| [json.lua](https://github.com/rxi/json.lua) | JSON | 778 | 478 | 0.61 |
-| [dkjson](https://github.com/LuaDist/dkjson) | JSON | 955 | 598 | 0.63 |
-| [lua-MessagePack](https://github.com/markstinson/lua-MessagePack) | MessagePack | 361 | 226 | 0.63 |
-| [SLAXML](https://github.com/Phrogz/SLAXML) | XML | 548 | 346 | 0.63 |
-| [htmlparser-lua](https://github.com/thenumbernine/htmlparser-lua) | HTML | 573 | 363 | 0.63 |
-| [json.lua](https://github.com/actboy168/json.lua) | JSON | 616 | 391 | 0.64 |
-| [djot.lua](https://github.com/jgm/djot.lua) | Djot to HTML | 463 | 310 | 0.67 |
-| [Lua_INI_Parser](https://github.com/ncarrs/Lua_INI_Parser) | INI files | 755 | 519 | 0.69 |
-| [basexx](https://github.com/aiq/basexx) | Base16, 32, 64 | 1136 | 794 | 0.70 |
-| [lualzw](https://github.com/Rochet2/lualzw) | LZW compression | 842 | 616 | 0.73 |
-| [lua-toml](https://github.com/jonstoler/lua-toml) | TOML | 1193 | 910 | 0.76 |
-| [xml2lua](https://github.com/manoelcampos/xml2lua) | XML | 712 | 552 | 0.77 |
-| [lunajson](https://github.com/grafi-tt/lunajson) | JSON | 421 | 328 | 0.78 |
-| [LibDeflate](https://github.com/SafeteeWoW/LibDeflate) | Deflate compression | 2280 | 1859 | 0.82 |
-| [pure_lua_SHA](https://github.com/Egor-Skriptunoff/pure_lua_SHA) | SHA-2 | 211 | 179 | 0.85 |
-| [lua-parser](https://github.com/thenumbernine/lua-parser) | parser for Lua | 1549 | 1321 | 0.85 |
-| [lua-tinyyaml](https://github.com/api7/lua-tinyyaml) | YAML | 1034 | 886 | 0.86 |
-| [graphql-lua](https://github.com/bjornbytes/graphql-lua) | GraphQL | 238 | 217 | 0.91 |
+| Library | Content | Lua cycles M | nula cycles M | Cycles ratio | CPU ratio |
+|---|---|---|---|---|---|
+| [markdown](https://github.com/mpeterv/markdown) | Markdown to HTML | 2305 | 548 | 0.24 | 0.25 |
+| [lua-yaml](https://github.com/exosite/lua-yaml) | YAML | 4916 | 1446 | 0.29 | 0.31 |
+| [lua-xmlparser](https://github.com/jonathanpoelen/lua-xmlparser) | XML | 336 | 148 | 0.44 | 0.52 |
+| [lua-csv](https://github.com/geoffleyland/lua-csv) | CSV | 344 | 178 | 0.52 | 0.58 |
+| [LuaMinify](https://github.com/stravant/LuaMinify) | shortens Lua code | 3908 | 2077 | 0.53 | 0.56 |
+| [lbase64](https://github.com/iskolbin/lbase64) | Base64 | 458 | 266 | 0.58 | 0.66 |
+| [inifile](https://github.com/bartbes/inifile) | INI files | 597 | 354 | 0.59 | 0.65 |
+| [lua-css-parser](https://github.com/michal-h21/lua-css-parser) | CSS | 163 | 97 | 0.59 | 0.63 |
+| [jsmn.lua](https://github.com/zserge/jsmn.lua) | JSON | 642 | 394 | 0.61 | 0.68 |
+| [msgpack](https://github.com/kieselsteini/msgpack) | MessagePack | 355 | 219 | 0.62 | 0.69 |
+| [lua-htmlparser](https://github.com/msva/lua-htmlparser) | HTML | 2370 | 1479 | 0.62 | 0.64 |
+| [SLAXML](https://github.com/Phrogz/SLAXML) | XML | 520 | 327 | 0.63 | 0.68 |
+| [json.lua](https://github.com/rxi/json.lua) | JSON | 693 | 441 | 0.64 | 0.67 |
+| [htmlparser-lua](https://github.com/thenumbernine/htmlparser-lua) | HTML | 555 | 360 | 0.65 | 0.68 |
+| [ftcsv](https://github.com/FourierTransformer/ftcsv) | CSV | 409 | 268 | 0.66 | 0.72 |
+| [lua-MessagePack](https://github.com/markstinson/lua-MessagePack) | MessagePack | 366 | 248 | 0.68 | 0.75 |
+| [lualzw](https://github.com/Rochet2/lualzw) | LZW compression | 810 | 553 | 0.68 | 0.71 |
+| [json.lua](https://github.com/actboy168/json.lua) | JSON | 504 | 349 | 0.69 | 0.73 |
+| [dkjson](https://github.com/LuaDist/dkjson) | JSON | 754 | 536 | 0.71 | 0.73 |
+| [Lua_INI_Parser](https://github.com/ncarrs/Lua_INI_Parser) | INI files | 710 | 516 | 0.73 | 0.83 |
+| [basexx](https://github.com/aiq/basexx) | Base16, 32, 64 | 1083 | 790 | 0.73 | 0.76 |
+| [xml2lua](https://github.com/manoelcampos/xml2lua) | XML | 635 | 466 | 0.73 | 0.77 |
+| [djot.lua](https://github.com/jgm/djot.lua) | Djot to HTML | 381 | 280 | 0.73 | 0.76 |
+| [lua-toml](https://github.com/jonstoler/lua-toml) | TOML | 1133 | 886 | 0.78 | 0.81 |
+| [lunajson](https://github.com/grafi-tt/lunajson) | JSON | 388 | 305 | 0.78 | 0.83 |
+| [LibDeflate](https://github.com/SafeteeWoW/LibDeflate) | Deflate compression | 2242 | 1847 | 0.82 | 0.84 |
+| [pure_lua_SHA](https://github.com/Egor-Skriptunoff/pure_lua_SHA) | SHA-2 | 223 | 194 | 0.87 | 0.92 |
+| [lua-tinyyaml](https://github.com/api7/lua-tinyyaml) | YAML | 905 | 805 | 0.89 | 0.91 |
+| [lua-parser](https://github.com/thenumbernine/lua-parser) | parser for Lua | 1402 | 1271 | 0.91 | 0.92 |
+| [graphql-lua](https://github.com/bjornbytes/graphql-lua) | GraphQL | 258 | 236 | 0.91 | 0.91 |
 
 `markdown` spends much of its time in `gsub`. The pattern search can skip directly to the next possible match.
 The Lua parser frequently appends to tables with metatables. When neither `__len` nor `__newindex` is present,
@@ -81,66 +84,129 @@ The Lua parser frequently appends to tables with metatables. When neither `__len
 
 ### Other programs
 
-| Program | Cycles, Lua | Cycles, nula | Ratio |
-|---|---|---|---|
-| [LuLPeg](https://github.com/pygy/LuLPeg), tests of a library for grammars | 2056 | 1366 | 0.66 |
-| [mal](https://github.com/kanaka/mal), an interpreter for Lisp | 2597 | 2028 | 0.78 |
-| [actor_post_office](https://github.com/steveyen/actor_post_office), tests with very many coroutines | 2248 | 1547 | 0.69 |
+| Program | Lua cycles M | nula cycles M | Cycles ratio | CPU ratio |
+|---|---|---|---|---|
+| [LuLPeg](https://github.com/pygy/LuLPeg), tests of a library for grammars | 1889 | 1276 | 0.68 | 0.71 |
+| [mal](https://github.com/kanaka/mal), an interpreter for Lisp | 2665 | 2005 | 0.75 | 0.74 |
+| [actor_post_office](https://github.com/steveyen/actor_post_office), tests with very many coroutines | 2196 | 1499 | 0.68 | 0.73 |
 
 ### Single features
 
-These runs use the new scripts in [tests/features](../tests/features). The earlier table did not specify the inputs.
-The scripts sort 200,000 integers, replace 1,040,000 bytes with a Lua function, and count instructions at intervals
-of 100 in a loop of 10 million iterations. Both interpreters called the hook 208,333 times.
+The scripts in [tests/features](../tests/features) sort 200,000 integers, replace 1,040,000 bytes with
+a Lua function and count instructions at intervals of 100 in a loop of 10 million iterations.
+Both interpreters called the hook 208,333 times.
 
-| Program | Cycles, Lua | Cycles, nula | Ratio | Instructions, ratio |
-|---|---|---|---|---|
-| `table.sort` with an order function | 741 | 613 | 0.83 | 0.95 |
-| `gsub` with a function | 268 | 236 | 0.88 | 1.00 |
-| `debug.sethook` with a count | 471 | 347 | 0.74 | 0.63 |
-
-### Comparison with the previous version
-
-In a separate run, Lua, nula at `5d555a3` and the new build ran the same inputs five times each.
-Both columns give cycles relative to Lua. The count hook here uses the corpus script
-`cases/found/speed_count_hook.lua` with an interval of 1,000. All three builds called it 15,060 times.
-
-| Program | Previous / Lua | New / Lua |
-|---|---|---|
-| `metamethods` | 1.16 | 0.94 |
-| `luaparser.big` | 1.24 | 0.82 |
-| `speed_count_hook` | 1.36 | 0.61 |
+| Program | Lua cycles M | nula cycles M | Cycles ratio | CPU ratio | Lua instructions M | nula instructions M | Instructions ratio |
+|---|---|---|---|---|---|---|---|
+| `table.sort` with an order function | 718 | 596 | 0.83 | 0.83 | 1876 | 1787 | 0.95 |
+| `gsub` with a function | 263 | 224 | 0.85 | 0.85 | 695 | 697 | 1.00 |
+| `debug.sethook` with a count | 456 | 343 | 0.75 | 0.76 | 1750 | 1108 | 0.63 |
 
 ## Memory
 
-Peak resident memory in MiB for the programs in `tests/bench`, measured with GNU time.
-Peak memory was higher in 21 of the 23 programs, with a median nula/Lua ratio of 1.22 across the suite.
+Peak resident memory (RSS) in MiB, measured with GNU time. The static build used less memory in
+19 of 23 programs. Its median RSS ratio against standard Lua was 0.81.
+The corresponding median for [57cbfc5](https://github.com/MojzisekJan/nula/blob/57cbfc5/doc/performance.md)
+was 1.22 in the previous run. RSS includes executable code and shared pages as well as heap memory.
 
-| Program | Lua | nula | Ratio |
+| Program | Lua | nula static PIE | Ratio |
 |---|---|---|---|
-| `building` | 5.3 | 4.4 | 0.83 |
-| `bytes` | 3.1 | 3.4 | 1.09 |
-| `closures` | 2.1 | 2.6 | 1.25 |
-| `coroutines` | 2.1 | 2.6 | 1.22 |
-| `fib` | 2.2 | 2.6 | 1.19 |
-| `fields` | 2.5 | 2.9 | 1.16 |
-| `files` | 12.4 | 16.4 | 1.33 |
-| `float` | 2.2 | 2.8 | 1.27 |
-| `garbage` | 24.6 | 32.0 | 1.30 |
-| `inserts` | 4.3 | 5.8 | 1.33 |
-| `integers` | 2.2 | 2.6 | 1.21 |
-| `iterators` | 2.1 | 2.8 | 1.31 |
-| `joining` | 4.5 | 4.7 | 1.05 |
-| `metamethods` | 2.1 | 2.6 | 1.22 |
-| `methods` | 2.1 | 2.6 | 1.24 |
-| `patterns` | 2.2 | 2.7 | 1.25 |
-| `protected` | 2.1 | 2.6 | 1.21 |
-| `recursion` | 18.4 | 22.8 | 1.24 |
-| `sieve` | 34.0 | 34.8 | 1.02 |
-| `sorting` | 10.4 | 8.5 | 0.82 |
-| `strings` | 5.3 | 6.5 | 1.22 |
-| `unicode` | 2.8 | 3.1 | 1.09 |
-| `varargs` | 2.1 | 2.6 | 1.22 |
+| `building` | 5.32 | 3.51 | 0.66 |
+| `bytes` | 3.07 | 2.48 | 0.81 |
+| `closures` | 2.16 | 1.71 | 0.79 |
+| `coroutines` | 2.12 | 1.73 | 0.82 |
+| `fib` | 2.10 | 1.57 | 0.75 |
+| `fields` | 2.50 | 2.11 | 0.84 |
+| `files` | 12.40 | 5.01 | 0.40 |
+| `float` | 2.22 | 1.75 | 0.79 |
+| `garbage` | 24.59 | 31.10 | 1.26 |
+| `inserts` | 4.32 | 4.85 | 1.12 |
+| `integers` | 2.12 | 1.71 | 0.80 |
+| `iterators` | 2.12 | 1.70 | 0.80 |
+| `joining` | 4.50 | 3.86 | 0.86 |
+| `metamethods` | 2.12 | 1.70 | 0.80 |
+| `methods` | 2.19 | 1.71 | 0.78 |
+| `patterns` | 2.18 | 1.82 | 0.84 |
+| `protected` | 2.12 | 1.73 | 0.82 |
+| `recursion` | 18.33 | 21.95 | 1.20 |
+| `sieve` | 34.04 | 33.96 | 1.00 |
+| `sorting` | 10.34 | 7.59 | 0.73 |
+| `strings` | 5.32 | 5.46 | 1.03 |
+| `unicode` | 2.84 | 2.20 | 0.77 |
+| `varargs` | 2.12 | 1.76 | 0.83 |
+
+### Linkage comparison
+
+A separate run compared five builds on the same inputs. Each entry is peak RSS in MiB, using the
+minimum across five rounds. The first three builds use dynamic linking. Static Lua uses the same
+object files as the reference interpreter, relinked with GCC `-static-pie`.
+
+| Comparison across 23 programs | Median RSS ratio | Lower RSS |
+|---|---|---|
+| 57cbfc5 / Lua | 1.22 | 2/23 |
+| Default nula / Lua | 1.23 | 3/23 |
+| Static nula / Lua | 0.81 | 18/23 |
+| Static nula / static Lua | 1.37 | 3/23 |
+
+The benefit of the static build over standard Lua comes largely from linking. With the same linkage
+Lua still uses less memory in many small programs. The static executable takes more space on disk.
+The difference between 18 and 19 RSS wins comes from `sieve`, which was very close in both runs.
+
+The default nula build also ran the full speed suite against standard Lua. The minima gave
+58/59 for cycles and 58/59 for CPU time. The medians gave 59/59 for cycles and 59/59 for CPU time.
+The sole exception by minimum was `graphql.big` with ratios of 1.07 for cycles and 1.10 for CPU time.
+A separate 21-round comparison gave 0.93 and 0.94 by minimum, and 0.92 and 0.95 by median.
+Both runs are reported separately because processor load varied.
+
+| Program | 57cbfc5 | Lua | nula | nula static | Lua static |
+|---|---|---|---|---|---|
+| `building` | 4.43 | 5.32 | 4.45 | 3.50 | 4.36 |
+| `bytes` | 3.34 | 3.06 | 3.35 | 2.46 | 2.21 |
+| `closures` | 2.60 | 2.12 | 2.66 | 1.70 | 1.09 |
+| `coroutines` | 2.60 | 2.13 | 2.61 | 1.74 | 1.08 |
+| `fib` | 2.59 | 2.12 | 2.59 | 1.61 | 1.12 |
+| `fields` | 2.95 | 2.50 | 2.96 | 2.11 | 1.59 |
+| `files` | 13.46 | 12.41 | 6.21 | 5.00 | 11.33 |
+| `float` | 2.83 | 2.23 | 2.82 | 1.74 | 1.10 |
+| `garbage` | 31.98 | 24.63 | 31.97 | 31.11 | 23.71 |
+| `inserts` | 5.77 | 4.32 | 5.77 | 4.83 | 3.53 |
+| `integers` | 2.59 | 2.12 | 2.64 | 1.70 | 1.16 |
+| `iterators` | 2.72 | 2.19 | 2.71 | 1.76 | 1.24 |
+| `joining` | 4.75 | 4.48 | 4.73 | 3.85 | 3.56 |
+| `metamethods` | 2.61 | 2.12 | 2.61 | 1.74 | 1.09 |
+| `methods` | 2.58 | 2.11 | 2.59 | 1.70 | 1.05 |
+| `patterns` | 2.71 | 2.18 | 2.71 | 1.86 | 1.22 |
+| `protected` | 2.55 | 2.11 | 2.60 | 1.74 | 1.05 |
+| `recursion` | 22.86 | 18.37 | 22.84 | 21.96 | 17.57 |
+| `sieve` | 34.89 | 34.00 | 34.85 | 34.00 | 33.21 |
+| `sorting` | 8.52 | 10.38 | 8.48 | 7.61 | 9.66 |
+| `strings` | 6.46 | 5.32 | 6.45 | 5.46 | 4.50 |
+| `unicode` | 3.09 | 2.83 | 3.11 | 2.24 | 1.92 |
+| `varargs` | 2.59 | 2.11 | 2.66 | 1.71 | 1.09 |
+
+### Changes in the interpreter
+
+- When reading the rest of a regular file, nula can reserve up to 16 MiB based on the file size and
+  current stream position. It still reads to EOF. With dynamic linking, peak RSS for `files` fell
+  from 13.46 to 6.21 MiB.
+- Completed and explicitly closed coroutines release their call frames. After an unhandled error
+  the frames remain available for debugging until the thread is closed.
+- Resuming a plain `yield` with no results and no active hooks can pop the native frame directly.
+
+A dedicated comparison with [57cbfc5](https://github.com/MojzisekJan/nula/commit/57cbfc5) used
+the default dynamic build for both versions. These three [additional scripts](../tests/features) are
+outside the 59-program suite. The table gives minima from a separate five-round run.
+
+| Program | Work | Previous RSS MiB | New RSS MiB | Previous CPU ms | New CPU ms |
+|---|---|---|---|---|---|
+| `ended` | Keep 50,000 completed coroutines | 19.78 | 13.28 | 35.19 | 26.66 |
+| `burst` | Resume 200,000 coroutines twice each | 2.61 | 2.59 | 86.05 | 84.32 |
+| `wholefile` | Read most of a 4 MiB file 50 times | 17.36 | 6.84 | 196.18 | 109.62 |
+
+In 21 additional pairs on `coroutines`, median CPU time was 106.12 ms for 57cbfc5 and
+105.80 ms for the new static build. Median user-mode cycles rose from 388.2 to 391.5 million.
+
+### Earlier object sizes
 
 The earlier per-object measurements below show growth in bytes after a collection. They have not been repeated for this build.
 
@@ -171,19 +237,27 @@ The earlier per-object measurements below show growth in bytes after a collectio
 
 The measurements were made on Linux x86-64 on an AMD Ryzen 5 40 with GCC 13.3. Lua used the default
 `-O2` build and nula used Nimony 0.6.5 with `--mm:orc -d:release` (`-O3`).
-Each pair ran on the same logical CPU, reversing the order each round. The reported value for each metric
-is its minimum over five rounds. Every run had to exit successfully with matching output and diagnostics.
-`perf stat` recorded `cycles:u`, `instructions:u` and `task-clock`. The last includes kernel time and the cost
-of the measurement wrappers. The repository and external suites ran concurrently on separate physical cores.
-CPU time can vary with clock frequency and other activity on the machine.
+Each group ran on the same logical CPU, reversing the order each round. The reported value for each metric
+is its minimum over five rounds unless indicated otherwise. Every run had to exit successfully with matching
+output and diagnostics. `perf stat` recorded `cycles:u`, `instructions:u` and `task-clock`. The last
+includes kernel time and the cost of the measurement wrappers.
 
-Run the repository benchmarks with the following commands. The script runs Lua first in every pair and reports
-cycles, instructions and peak memory.
+To reproduce the main comparison on Linux with static libc and libm available, run
 
 ```sh
-tests/bench.sh /path/to/lua bin/lua
-tests/bench.sh /path/to/lua bin/lua ../features/sortfn ../features/gsubfn ../features/hooks
+mkdir -p bin
+nimony c --mm:orc -d:release -d:nulaStatic -o:bin/lua-static src/lua.nim
+tests/bench.sh /path/to/lua bin/lua-static
+tests/bench.sh /path/to/lua bin/lua-static ../features/sortfn ../features/gsubfn ../features/hooks
 ```
+
+To compare the two nula versions on the additional scripts, run
+
+```sh
+tests/bench.sh /path/to/previous/lua bin/lua ../features/ended ../features/burst ../features/wholefile
+```
+
+The columns labelled Lua then refer to the previous version.
 
 The external inputs came from the local `lua-corpus` revision `a92369a71349`. They are outside this repository.
 The 30 library cases have names ending in `.big` in `cases.tsv`. The other three are `lulpeg.lpeg-test`,

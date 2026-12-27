@@ -3,6 +3,10 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
+when defined(linux) and defined(nulaStatic) and not defined(lengi):
+  # Keep position independence while avoiding the shared library mappings at startup.
+  {.passL: "-static-pie".}
+
 import std/cmdline
 import value, tables, state, vm, args, files, chunks
 import baselib, packlib, corolib, tablib, iolib, oslib, strlib, mathlib, utf8lib, debuglib

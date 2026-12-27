@@ -192,7 +192,7 @@ proc readFormat(L: State; f: CFile; base, n, arg: int): bool {.raises.} =
   of 'l': result = readLine(L, f, false)
   of 'L': result = readLine(L, f, true)
   of 'a':
-    push(L, vStr(readFile(f)))
+    push(L, vStr(readRemaining(f)))
     result = true
   else: argError(L, arg, "invalid format")
 

@@ -1796,7 +1796,15 @@ proc attempt(L: State; start: Start; x, nargs, nres: int): bool =
   try:
     let done = case start
       of stCall: not startCall(L, x, nargs, nres, lkFresh)
-      of stResume: finishFrame(L, L.top - nargs, nargs)
+      of stResume:
+        # A plain yield used as a statement has no results to move. With no hook
+        # and a Lua caller, popping its native frame is the entire return.
+        let f = addr rawData(L.frames)[L.nf - 1]
+        if f.nres == 0 and f.link == lkPlain and L.hookMask == 0 and L.nf > 1 and
+            rawData(L.frames)[L.nf - 2].kind == fkLua:
+          dec L.nf
+          false
+        else: finishFrame(L, L.top - nargs, nargs)
       of stRecover: recover(L, x)
     if not done: run L
   except: result = false
@@ -1906,6 +1914,7 @@ proc closeThread*(L, co: State): bool =
   result = not co.failed
   co.failed = false
   co.stack = @[]
+  co.frames = @[]
   co.top = 0
 
 proc resume*(L, co: State; nargs: int): bool {.raises.} =

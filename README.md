@@ -10,8 +10,8 @@ for running Lua inside a Nimony program.
 - a [module for Nimony programs](doc/embedding.md), with or without access to files
 
 It passes the official test suite of Lua 5.4.9, except for 11 lines of `gc.lua` that expect garbage to stay in memory.
-Across 30 public libraries, nula used a median of 63% of the reference interpreter’s user-mode cycles.
-The ratios ranged from 0.24 to 0.91. See [speed and memory](doc/performance.md).
+Across 30 public libraries, the Linux static PIE build used a median of 67% of the reference interpreter’s
+user-mode cycles. See [speed and memory](doc/performance.md) for both builds and the effect of linking.
 
 ## Example
 
@@ -34,6 +34,13 @@ The build requires Nimony and a C compiler. Linux on x86-64 and macOS on ARM are
 ```
 nimony c --mm:orc -d:release -o:bin/lua src/lua.nim
 bin/lua script.lua
+```
+
+On Linux with GCC and static libc and libm available, the optional static PIE build can reduce startup RSS.
+It produces a larger executable. Rebuild it to pick up library fixes. This option applies only to the CLI.
+
+```sh
+nimony c --mm:orc -d:release -d:nulaStatic -o:bin/lua-static src/lua.nim
 ```
 
 ## Differences from the reference implementation

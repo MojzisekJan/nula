@@ -46,7 +46,9 @@ proc continueThread(L, co: State; first, count: int): int {.raises.} =
   for i in 0 ..< result: moveValue(addr rawData(L.stack)[L.top + i], addr rawData(co.stack)[co.top - result + i])
   L.top = L.top + result
   co.top = co.top - result
-  if co.status == stDead: co.stack = @[]
+  if co.status == stDead:
+    co.stack = @[]
+    co.frames = @[]
 
 proc coCreate(L: State; base, n: int): int {.nimcall, raises.} =
   push(L, newThread(L, base, n))

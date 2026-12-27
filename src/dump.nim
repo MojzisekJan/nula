@@ -48,7 +48,7 @@ proc addProto(s: var string; p: Proto; strip: bool; parent: string) =
   for n in [p.lineDefined, p.lastLine, p.numParams, p.maxStack, ord(p.isVararg), p.code.len]: addNumber(s, n)
   for i in 0 ..< p.code.len:
     let c = p.code[i]
-    for n in [ord(c.op), int(c.a), int(c.b), int(c.c)]: addNumber(s, n)
+    for n in [ord(c.op), int(c.a), int(c.sourceB), int(c.c)]: addNumber(s, n)
   addNumber(s, p.k.len)
   for i in 0 ..< p.k.len: addConstant(s, p.k[i])
   addNumber(s, p.upvals.len)
@@ -125,7 +125,7 @@ proc readProto(r: var Reader; parent: string): Proto =
   result.maxStack = int(readNumber(r))
   result.isVararg = readNumber(r) != 0
   for i in 0 ..< readCount(r):
-    let op = min(int(readNumber(r)) and 127, ord(opTrap))
+    let op = min(int(readNumber(r)) and 127, ord(opClose))
     let a = int(readNumber(r)) and 255
     let b = int(readNumber(r)) and 0xFFFFFFFF
     let c = int(readNumber(r)) and 0xFFFF

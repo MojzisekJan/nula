@@ -41,7 +41,8 @@ proc newMainState*(): State =
   let g = Global(globals: newTable(), registry: newTable(), metas: newSeqOf[LuaTable](ord(high(Kind)) + 1, nil),
     names: newSeqOfCap[StrObj](ord(high(Event)) + 1), kindNames: @[], main: nil, quiet: vNil(), mode: "incremental",
     random: [0'u64, 0'u64, 0'u64, 0'u64],
-    final: @[], pending: @[], countdown: 2000, given: 2000, memoryLimit: SmallMemory, needsMarks: false, isStopped: false,
+    final: @[], pending: @[], countdown: 2000, given: 2000, memoryLimit: SmallMemory, nextProbe: 0, probeSteps: 0,
+    needsMarks: false, isStopped: false,
     isBusy: false,
     isClosing: false, pause: 200, stepMul: 100, stepSize: 13, minorMul: 20, majorMul: 100, warnings: wnOff)
   for e in low(Event) .. high(Event): g.names.add sharedText(vStr("__" & eventNames[e])).s
@@ -61,6 +62,15 @@ proc fieldOf*(L: State; m: LuaTable; e: Event): ptr Value =
   if m == nil: return nil
   result = findStr(m, rawData(L.g.names)[ord(e)])
   if result != nil and result.kind == kNil: result = nil
+
+proc hasEvent*(L: State; m: LuaTable; flag: Missing): bool {.inline.} =
+  ## Only cache a missing key. A nil value in an existing node can change without an insertion.
+  const events: array[Missing, Event] = [evGc, evMode, evNewindex, evLen]
+  result = false
+  if flag in m.e.missing: return false
+  let p = findStr(m, rawData(L.g.names)[ord(events[flag])])
+  if p == nil: m.e.missing.incl flag
+  else: result = p.kind != kNil
 
 proc eventOf*(L: State; v: Value; e: Event): ptr Value =
   ## The metamethod of `v`, nil if there is none. It stays in the metatable.
@@ -87,15 +97,9 @@ proc raiseValue*(L: State; v: Value) {.raises, noreturn.} =
 const InsSize = sizeof(Ins)
 
 proc pcOf*(L: State; f: ptr Frame): int =
-  ## The number of the instruction behind the one that runs in the frame of a Lua function. A hook makes the interpreter
-  ## run the instructions in `trap`.
-  let code {.cursor.} = L.stack[f.fn].cl.p
-  let at = cast[int](f.ip)
-  let first = cast[int](rawData(code.code))
-  if at >= first - InsSize and at < first + code.code.len * InsSize: return (at - first) div InsSize + 1
-  if L.hooks == nil: return 1
-  let trap = cast[int](rawData(L.hooks.trap))
-  result = if at >= trap and at < trap + L.hooks.trap.len * InsSize: (at - trap) div InsSize + 1 else: 1
+  ## The number of the instruction behind the one that runs in the frame of a Lua function.
+  let first = cast[int](rawData(L.stack[f.fn].cl.p.code))
+  result = (cast[int](f.ip) - first) div InsSize + 1
 
 proc setPc*(L: State; f: ptr Frame; pc: int) =
   let code = rawData(L.stack[f.fn].cl.p.code)
@@ -147,11 +151,13 @@ proc checkGrowth*(L: State; len: int; next: var int) {.raises.} =
 
 proc insert*(L: State; t: LuaTable; k, v: Value) {.raises.} =
   ## t[k] = v, where `k` is neither nil nor NaN.
-  if v.kind != kNil: checkMemory(L, memoryToAdd(t))
+  # An existing slot, even a nil one, cannot grow the table.
+  let size = memoryToAdd(t)
+  if size > 0 and v.kind != kNil and find(t, k) == nil: checkMemory(L, size)
   set(t, k, v)
 
 proc addKey*(L: State; t: LuaTable; k: Value; v: ptr Value; isTemporary: bool) {.raises.} =
-  ## For a string or an integer that `t` does not have.
+  ## For a string, integer or object that `t` does not have.
   if v.kind != kNil: checkMemory(L, memoryToAdd(t))
   addKey(t, k, v, isTemporary)
 

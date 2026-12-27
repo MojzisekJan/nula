@@ -275,12 +275,19 @@ proc prepare*(L: State; m: var Matcher; start: int) {.raises.} =
   m.first = p
   m.firstEnd = ep
 
+proc singleByte*(m: Matcher): bool =
+  ## The first character test in nextStart matches the whole pattern. A single capture of the
+  ## entire match has the same replacement arguments as a pattern without captures.
+  m.firstEnd > 0 and ((m.first == 0 and m.firstEnd == m.patLen) or
+    (m.first == 1 and m.firstEnd + 1 == m.patLen and m.pat[0] == '(' and m.pat[m.firstEnd] == ')'))
+
 proc nextStart*(m: Matcher; start: int): int =
   ## The first place from `start` on where a match can begin, or the end of the text.
   result = start
   if m.firstEnd == 0: return
   let c = m.pat[m.first]
-  if c != '.' and c != '%' and c != '[':
+  if c == '.': return
+  if c != '%' and c != '[':
     let i = indexOf(m.src, start, m.srcLen, c)
     return (if i < 0: m.srcLen else: i)
   while result < m.srcLen and not matchesOne(m, result, m.first, m.firstEnd): inc result

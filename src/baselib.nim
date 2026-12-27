@@ -200,13 +200,13 @@ proc luaGetMetatable(L: State; base, n: int): int {.nimcall, raises.} =
 
 proc luaSetMetatable(L: State; base, n: int): int {.nimcall, raises.} =
   checkTable(L, base, n, 1)
-  let m = optional(L, base, n, 2)
-  if n < 2 or (m.kind != kNil and m.kind != kTable): argTypeError(L, base, n, 2, "nil or table")
-  let v = L.stack[base]
-  if eventOf(L, v, evMetatable) != nil: failNative(L, "cannot change a protected metatable")
-  let meta: LuaTable = if m.kind == kTable: m.t else: nil
-  setMeta(L, v, meta)
-  push(L, v)
+  if n < 2: argTypeError(L, base, n, 2, "nil or table")
+  let m = argument(L, base, 2)
+  if m.kind != kNil and m.kind != kTable: argTypeError(L, base, n, 2, "nil or table")
+  let v = argument(L, base, 1)
+  if v.t.meta != nil and fieldOf(L, v.t.meta, evMetatable) != nil: failNative(L, "cannot change a protected metatable")
+  setMeta(L, v[], (if m.kind == kTable: m.t else: nil))
+  L.top = base + 1                    # returns its first argument
   result = 1
 
 # ---- chunks ----

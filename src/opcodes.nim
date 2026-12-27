@@ -58,7 +58,6 @@ type
     opVararg      ## R[a] ... R[a + c - 2] = extra arguments, c = 0: all
     opTbc         ## R[a] has to be closed at the end of its block
     opClose       ## closes the variables from R[a] on
-    opTrap        ## stands for every instruction while there is a hook, see `traceStep`
     opNone        ## never there, so the interpreter needs no test whether an instruction is known
 
   Ins* = object
@@ -74,3 +73,7 @@ const
 
 proc ins*(op: Op; a, b, c: int): Ins =
   Ins(op: op, a: uint8(a), c: uint16(c), b: int32(b))
+
+proc sourceB*(i: Ins): int32 {.inline.} =
+  ## Omit the cached node index when dumping a function or looking up a register.
+  if i.op in {opGetField, opGetTabUp, opSelf}: i.b and 255'i32 else: i.b

@@ -285,11 +285,11 @@ proc setMeta*(L: State; v: Value; m: LuaTable) =
     v.t.meta = m
     if m == nil: return
     v.t.e.hasCycles = true
-    if not v.t.e.isFinal and not g.isClosing and eventOf(L, v, evGc) != nil:
+    if not v.t.e.isFinal and not g.isClosing and hasEvent(L, m, noGc):
       v.t.e.isFinal = true
       g.final.add v.t
       g.needsMarks = true
-    elif eventOf(L, v, evMode) != nil: g.needsMarks = true
+    elif hasEvent(L, m, noMode): g.needsMarks = true
   elif v.kind == kUserdata: v.ud.meta = m
   else:
     let group = case v.kind

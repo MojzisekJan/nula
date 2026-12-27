@@ -62,6 +62,9 @@ type
     evAdd, evSub, evMul, evMod, evPow, evDiv, evIdiv, evBand, evBor, evBxor, evShl, evShr,    # like the operations
     evClose, evGc, evMode, evTostring, evName, evPairs, evMetatable
 
+  Missing* = enum
+    noGc, noMode, noNewindex, noLen
+
   Entries* = object
     ## The contents of a table, see tables.nim. With the counts the object has 64 bytes, one line of the cache.
     items*: ptr UncheckedArray[Value]   ## the array part
@@ -70,6 +73,7 @@ type
     limit*: uint32      ## where the last search for the length ended
     lastFree*: uint32   ## the nodes from here on have a key
     mark*: int32        ## number of the last collection that reached the object
+    missing*: set[Missing]    ## keys never found in this layout, cleared when a string key is added
     isFinal*: bool      ## it is in `Global.final`
     hasRefs*: bool      ## there may be a ref in `items`. Without one an old entry can be overwritten without a look at it
     hasCycles*: bool    ## there may be an entry other than numbers and strings, or there was a metatable, so the
@@ -197,8 +201,6 @@ type
     fn*: Value          ## the function of debug.sethook
     count*, base*: int  ## instructions until the next call, and what it was set to
     oldPc*: int         ## the instruction of the last line event
-    trap*: seq[Ins]     ## what `run` executes while there is a hook
-    trapAt*: int        ## the only place of it without `opTrap`
     transferFrame*, transferFirst*, transferCount*: int         ## arguments or results that a hook can look at
 
   Warnings* = enum wnOff, wnOn, wnContinued
@@ -218,6 +220,8 @@ type
     countdown*: int     ## like `budget`, until the next collection
     given*: int         ## the start of `budget`
     memoryLimit*: int   ## the collector of cycles runs when so many bytes are in use
+    nextProbe*: int     ## check the reserve again at this heap size
+    probeSteps*: int    ## or after this many collector steps
     needsMarks*: bool   ## there are finalizers or weak tables
     isStopped*: bool    ## by collectgarbage
     isBusy*: bool       ## finalizers run
@@ -617,11 +621,12 @@ proc moveValue*(d, s: ptr Value) {.alwaysInline, nodestroy.} =
 
 proc copyValue*(d, s: ptr Value) {.alwaysInline, nodestroy.} =
   let old = d[]
-  if s.kind >= kStr:
+  let v = s[]
+  if v.kind >= kStr:
     # A loop often writes the same function or object again. Then no count has to change twice.
-    if cast[uint](old.s) == cast[uint](s.s) and old.kind >= kStr: return
-    incRef(s[])
-  copyWords(d, s)
+    if cast[uint](old.s) == cast[uint](v.s) and old.kind >= kStr: return
+    incRef(v)
+  copyWords(d, addr v)
   if old.kind >= kStr: dropPlace(old)
 
 proc putValue*(d, s: ptr Value; isTemporary: bool) {.alwaysInline, nodestroy.} =

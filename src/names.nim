@@ -79,9 +79,9 @@ proc registerName*(p: Proto; last, reg: int): Name =
   let i = p.code[pc]
   case i.op
   of opGetTabUp:
-    result = Name(kind: fieldKind(p.upvals[int(i.b)].name == "_ENV"), name: constantName(p, int(i.c)).name)
+    result = Name(kind: fieldKind(p.upvals[int(i.sourceB)].name == "_ENV"), name: constantName(p, int(i.c)).name)
   of opGetField:
-    result = Name(kind: fieldKind(isEnvRegister(p, pc, int(i.b))), name: constantName(p, int(i.c)).name)
+    result = Name(kind: fieldKind(isEnvRegister(p, pc, int(i.sourceB))), name: constantName(p, int(i.c)).name)
   of opGetTable:
     var at = pc
     let key = basicName(p, at, int(i.c))

@@ -9,9 +9,9 @@ for running Lua inside a Nimony program.
 - the program `lua` with the options and the interactive mode of the reference implementation
 - a [module for Nimony programs](doc/embedding.md), with or without access to files
 
-It passes the official test suite of Lua 5.4.9, except for 11 lines of `gc.lua` that expect garbage to stay in memory. With 30
-public libraries it needs 0.69 of the processor cycles of the reference implementation in the median, from 0.23 for a Markdown
-converter to between 1.1 and 1.3 for a parser. See [speed and memory](doc/performance.md).
+It passes the official test suite of Lua 5.4.9, except for 11 lines of `gc.lua` that expect garbage to stay in memory.
+Across 30 public libraries, nula used a median of 63% of the reference interpreter’s user-mode cycles.
+The ratios ranged from 0.24 to 0.91. See [speed and memory](doc/performance.md).
 
 ## Example
 

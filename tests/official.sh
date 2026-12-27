@@ -18,7 +18,12 @@ cd "$work/suite" || exit 1
 sed '559,569s/.*//' gc.lua > gc.new && mv gc.new gc.lua
 failed=0
 for name in "$@"; do
-  if timeout -k 5 "${LIMIT:-60}" "$program" -W -e "_port=true; _soft=${SOFT:-true}; _U=true" "$name.lua" \
+  args=("$name.lua")
+  if [ "$name" = big ] && [ "${SOFT:-true}" = false ]; then
+    # In the long suite big.lua yields once to all.lua.
+    args=(-e 'local f = coroutine.wrap(assert(loadfile("big.lua"))); assert(f() == "b"); assert(f() == "a")')
+  fi
+  if timeout -k 5 "${LIMIT:-60}" "$program" -W -e "_port=true; _soft=${SOFT:-true}; _U=true" "${args[@]}" \
       > "$work/output" 2>&1 < /dev/null
   then echo "ok      $name"
   else echo "FAILED  $name"; tail -n 8 "$work/output" | cut -c 1-300; failed=1

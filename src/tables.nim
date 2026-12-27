@@ -54,7 +54,7 @@ proc allocItems(t: LuaTable; n: int) =
 
 proc newTable*(items = 0; fields = 0): LuaTable =
   result = LuaTable(e: Entries(items: nil, nodes: nil, numItems: 0'u32, numNodes: 0'u32, limit: 0'u32, lastFree: 0'u32,
-    mark: 0'i32, isFinal: false, hasRefs: false, hasCycles: false), meta: nil)
+    mark: 0'i32, missing: {}, isFinal: false, hasRefs: false, hasCycles: false), meta: nil)
   if items > 0: allocItems(result, items)
   if fields > 0: allocNodes(result, fields)
 
@@ -79,6 +79,11 @@ proc hashFloat(f: float): uint =
   let u = (cast[uint](e) + cast[uint](int64(m * 2147483648.0))) and 0xFFFFFFFF'u
   result = if u <= 0x7FFFFFFF'u: u else: 0xFFFFFFFF'u - u
 
+proc objectPlace(t: LuaTable; p: uint): int {.inline.} =
+  ## Object addresses are aligned. Mix the high bits down before masking off the index.
+  let mixed = (uint64(p) * 0x9E3779B97F4A7C15'u64) shr 32
+  result = int(mixed and uint64(nodeCount(t) - 1))
+
 proc mainPlace(t: LuaTable; k: Value): int =
   case k.kind
   of kStr: int(hashOf(k.s) and uint(nodeCount(t) - 1))
@@ -86,7 +91,7 @@ proc mainPlace(t: LuaTable; k: Value): int =
   of kFloat: modulo(t, hashFloat(k.f))
   of kFalse: 0
   of kTrue: 1 and (nodeCount(t) - 1)
-  else: modulo(t, address(k) and 0xFFFFFFFF'u)
+  else: objectPlace(t, address(k))
 
 proc mainPlace(t: LuaTable; n: ptr Node): int {.nodestroy.} =
   var k {.noinit.}: Value
@@ -135,6 +140,16 @@ proc findInt*(t: LuaTable; k: int64): ptr Value {.inline.} =
   if likely(uint64(k - 1) < uint64(t.e.limit)): itemAt(t, int(k - 1))
   else: findFarInt(t, k)
 
+proc findObject*(t: LuaTable; k: Value): ptr Value =
+  ## Keys that compare by identity, from kTable on.
+  if nodeCount(t) == 0: return nil
+  let p = cast[uint](k.s)
+  var n = nodeAt(t, objectPlace(t, p))
+  while true:
+    if cast[uint](n.s) == p and ord(n.kind) == ord(k.kind): return addr n.val
+    if n.next == 0'i32: return nil
+    n = after(n)
+
 proc findOther(t: LuaTable; k: Value): ptr Value {.nodestroy.} =
   if nodeCount(t) == 0: return nil
   var key {.noinit.}: Value
@@ -167,6 +182,7 @@ proc find*(t: LuaTable; k: Value): ptr Value =
   of kStr: findStr(t, k.s)
   of kInt: findInt(t, k.i)
   of kNil: nil
+  of kTable .. kCell: findObject(t, k)
   of kFloat:
     var i = 0'i64
     if floatToInt(k.f, i): findInt(t, i) else: findOther(t, k)
@@ -257,6 +273,18 @@ proc newNode(t: LuaTable; k: Value): ptr Node =
 proc addKey*(t: LuaTable; k: Value; v: ptr Value; isTemporary: bool) =
   ## Adds a key that is not there. Float keys with the value of an integer are integers here.
   if v.kind == kNil: return
+  # A constructor usually fills empty nodes directly, without a collision or a change of size.
+  if k.kind == kStr and nodeCount(t) != 0:
+    let h = hashOf(k.s)
+    let target = nodeAt(t, int(h and uint(nodeCount(t) - 1)))
+    if target.kind == kkNil:
+      t.e.missing = {}
+      noteField(t, v.kind)
+      incRef(k)
+      writeKey(target, addr k)
+      target.tag = tagOf(h)
+      putValue(addr target.val, v, isTemporary)
+      return
   let n = newNode(t, k)
   if n == nil:
     rehash(t, k)
@@ -266,6 +294,7 @@ proc addKey*(t: LuaTable; k: Value; v: ptr Value; isTemporary: bool) =
       putValue(p, v, isTemporary)
     else: addKey(t, k, v, isTemporary)
     return
+  if k.kind == kStr: t.e.missing = {}
   noteField(t, k.kind)
   noteField(t, v.kind)
   setKey(n, k)

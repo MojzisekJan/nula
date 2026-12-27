@@ -337,7 +337,7 @@ proc debugSetHook(L: State; base, n: int): int {.nimcall, raises.} =
   if count > 0: mask = mask or MaskCount
   if mask == 0: return
   if th.hooks == nil:
-    th.hooks = Hooks(fn: vNil(), count: 0, base: 0, oldPc: 0, trap: @[ins(opTrap, 0, 0, 0)], trapAt: 0, transferFrame: -1,
+    th.hooks = Hooks(fn: vNil(), count: 0, base: 0, oldPc: 0, transferFrame: -1,
       transferFirst: 0, transferCount: 0)
   th.hooks.fn = L.stack[base + skip]
   th.hooks.base = count

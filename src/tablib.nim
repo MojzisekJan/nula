@@ -28,10 +28,11 @@ proc below(a, b: int64): bool {.inline.} = cast[uint64](a) < cast[uint64](b)
 
 proc tabInsert(L: State; base, n: int): int {.nimcall, raises.} =
   checkAccess(L, base, n, 1, {acRead, acWrite, acLength})
-  if n == 2 and L.stack[base].kind == kTable and L.stack[base].t.meta == nil:
+  if n == 2 and L.stack[base].kind == kTable:
     let t {.cursor.} = L.stack[base].t
-    insertInt(L, t, length(t) + 1, L.stack[base + 1])
-    return 0
+    if t.meta == nil or (not hasEvent(L, t.meta, noLen) and not hasEvent(L, t.meta, noNewindex)):
+      insertInt(L, t, length(t) + 1, L.stack[base + 1])
+      return 0
   let t = L.stack[base]
   let e = lengthOf(L, t) + 1
   var pos = e

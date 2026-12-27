@@ -29,11 +29,7 @@ proc metaPlace(L: State): int {.inline.} =
   let f = addr rawData(L.frames)[L.nf - 1]
   result = int(f.base) + rawData(L.stack)[int(f.fn)].cl.p.maxStack + 1
 
-proc insOf(L: State; f: ptr Frame): Ins {.inline.} =
-  ## The instruction that runs. A hook makes the interpreter run other ones.
-  if likely(L.hooks == nil): f.ip[] else: rawData(L.stack)[int(f.fn)].cl.p.code[pcOf(L, f) - 1]
-
-proc currentIns(L: State): Ins {.inline.} = insOf(L, addr rawData(L.frames)[L.nf - 1])
+proc currentIns(L: State): Ins {.inline.} = rawData(L.frames)[L.nf - 1].ip[]
 
 proc setResult(L: State; v: Value) =
   let i = currentIns(L)
@@ -77,11 +73,16 @@ proc prepareLua(L: State; cl: Closure; fn, nargs: int; base, extra: var int) {.r
   let p {.cursor.} = cl.p
   let np = p.numParams
   base = fn + 1
-  extra = if p.isVararg: max(nargs - np, 0) else: 0
-  if unlikely(extra > 0): base = fn + 1 + nargs
+  extra = 0
+  if likely(nargs == np):
+    ensureStack(L, base + p.maxStack)
+    return
+  if p.isVararg and nargs > np:
+    base = fn + 1 + nargs
+    extra = nargs - np
   ensureStack(L, base + p.maxStack)
   let s = rawData(L.stack)
-  if unlikely(extra > 0):
+  if extra > 0:
     for i in 0 ..< np: moveValue(addr s[base + i], addr s[fn + 1 + i])
   else:
     for i in nargs ..< np: setNil(addr s[base + i])
@@ -136,6 +137,8 @@ proc startUnary(L: State; op: Op; v: ptr Value; reg: int) {.raises.} =
 
 proc startLength(L: State; v: ptr Value; reg: int) {.raises.} =
   if v.kind == kStr: setResult(L, vInt(v.s.s.len))
+  elif v.kind == kTable and v.t.meta != nil and not hasEvent(L, v.t.meta, noLen):
+    setResult(L, vInt(length(v.t)))
   else:
     let f = eventOf(L, v[], evLen)
     if f != nil: startMeta(L, f, v, v)
@@ -193,10 +196,6 @@ proc continueConcat(L: State; count: int) {.raises.} =
       return
   setResult(L, L.stack[first])
 
-proc hasEvent(L: State; meta: LuaTable; e: Event): bool {.noinline.} =
-  let p = findStr(meta, L.g.names[ord(e)])
-  result = p != nil and p.kind != kNil
-
 proc findIndex(L: State; t, k: Value; reg: int; r, holder: var Value): bool {.raises.} =
   ## True: `r` is t[k]. False: `r` is the function that has to be called with `holder` and `k`.
   holder = t
@@ -215,7 +214,21 @@ proc findIndex(L: State; t, k: Value; reg: int; r, holder: var Value): bool {.ra
     holder = r
   fail(L, "'__index' chain too long; possible loop")
 
-proc findField(L: State; t: LuaTable; k: StrObj; isMissing: var bool): ptr Value =
+proc lookupSlot(t: LuaTable; k: StrObj; i: ptr Ins): ptr Value {.noinline.} =
+  ## A field instruction remembers the last position in the hash part, never a pointer into it.
+  result = findStr(t, k)
+  if result != nil:
+    let slot = (cast[int](result) - cast[int](t.e.nodes)) div sizeof(Node)
+    if slot <= 0x7FFFFF: i.b = (i.b and 255'i32) or int32(slot shl 8)
+
+proc fieldSlot(t: LuaTable; k: StrObj; i: ptr Ins): ptr Value {.alwaysInline.} =
+  let slot = int(cast[uint32](i.b) shr 8)
+  if likely(slot < nodeCount(t)):
+    let n = nodeAt(t, slot)
+    if likely(cast[uint](n.s) == cast[uint](k) and n.kind == kkStr): return addr n.val
+  result = lookupSlot(t, k, i)
+
+proc findField(L: State; t: LuaTable; k: StrObj; isMissing: var bool; site: ptr Ins): ptr Value =
   ## A field that `t` does not have, from the tables behind `__index`. Nil if there is none, which only `isMissing` makes
   ## certain: without it a function has to be called or the chain is long.
   var holder {.cursor.} = t
@@ -230,7 +243,7 @@ proc findField(L: State; t: LuaTable; k: StrObj; isMissing: var bool): ptr Value
       return nil
     if next.kind != kTable: return nil
     holder = next.t
-    result = findStr(holder, k)
+    result = if site != nil: fieldSlot(holder, k, site) else: findStr(holder, k)
     if result != nil and result.kind != kNil: return
   result = nil
 
@@ -260,7 +273,8 @@ proc storeIndex(L: State; t, k, v: Value; reg: int; f, holder: var Value): bool 
       if f.kind == kNil:
         if k.kind == kNil: fail(L, "table index is nil")
         if k.kind == kFloat and k.f != k.f: fail(L, "table index is NaN")
-        insert(L, holder.t, k, v)
+        if p != nil: store(holder.t, p, v)
+        else: insert(L, holder.t, k, v)
         return true
     else:
       f = metamethod(L, holder, evNewindex)
@@ -368,19 +382,6 @@ proc returnHook(L: State; first, count: int) {.raises.} =
   if (L.hookMask and MaskReturn) != 0: callHook(L, "return", -1, first, count)
   if L.nf >= 2 and L.frames[L.nf - 2].kind == fkLua: L.hooks.oldPc = pcOf(L, addr L.frames[L.nf - 2]) - 1
 
-proc trapCode(L: State; p: Proto): ptr UncheckedArray[Ins] {.noinline.} =
-  ## Only `opTrap`, longer than the code of the function.
-  if L.hooks.trap.len <= p.code.len:
-    for i in 0 ..< L.nf:                    # their instruction may be in the old memory
-      let f = addr L.frames[i]
-      if f.kind == fkLua: setPc(L, f, pcOf(L, f))
-    grow(L.hooks.trap, p.code.len + 1, ins(opTrap, 0, 0, 0))
-  L.hooks.trap[L.hooks.trapAt] = ins(opTrap, 0, 0, 0)
-  result = rawData(L.hooks.trap)
-
-proc codeFor(L: State; p: Proto): ptr UncheckedArray[Ins] {.inline.} =
-  if L.hookMask != 0: trapCode(L, p) else: rawData(p.code)
-
 proc traceStep(L: State) {.raises, noinline.} =
   ## Calls the hook for the instruction before `pc`, which was not executed yet.
   let frame = L.nf - 1
@@ -406,19 +407,6 @@ proc traceStep(L: State) {.raises, noinline.} =
       if at <= old: callHook(L, "line", -1, 0, 0)
     elif at <= old or p.lines[at] != p.lines[old]: callHook(L, "line", int(p.lines[at]), 0, 0)
     L.hooks.oldPc = at
-
-proc countStep(L: State; f: ptr Frame; ip: ptr Ins): bool {.noinline.} =
-  ## The same for a hook that only counts and is not due yet, without its call. Then `ip` holds the instruction itself.
-  if L.hookMask != MaskCount or L.hooks.count <= 1 or L.hooks.oldPc < 0: return false
-  let trap = rawData(L.hooks.trap)
-  let at = (cast[int](ip) - cast[int](trap)) div sizeof(Ins)
-  let real = rawData(rawData(L.stack)[int(f.fn)].cl.p.code)[at]
-  if at == 0 or real.b == -1'i32 and (real.op == opJmp or real.op == opForLoop): return false
-  dec L.hooks.count
-  trap[L.hooks.trapAt] = ins(opTrap, 0, 0, 0)
-  trap[at] = real
-  L.hooks.trapAt = at
-  result = true
 
 # ---- finalizers ----
 
@@ -506,18 +494,25 @@ proc collectStep(L: State) {.raises, noinline.} =
   if g.countdown <= 0:
     g.countdown = MinObjects
     isDue = g.needsMarks and not g.isStopped and not g.isBusy
-  let isFull = usedMemory() >= g.memoryLimit
+  let used = usedMemory()
+  let isFull = used >= g.memoryLimit
   if isDue or isFull: collectGarbage(L, isDue, isFull, runFinalizers)
   g.given = min(g.countdown, Largest)
   budget = g.given
-  checkMemory(L, 1 shl 20)
+  # Short-lived strings can exhaust the allocation budget without growing the heap.
+  # Probe on growth and periodically even when stable. Large allocations still check individually.
+  dec g.probeSteps
+  if used >= g.nextProbe or g.probeSteps <= 0:
+    checkMemory(L, 1 shl 20)
+    g.nextProbe = used + (1 shl 20)
+    g.probeSteps = 8
 
 # ---- interruption by a signal ----
 
 # `requestStop` may run at any moment. The loop of the interpreter should not have to ask for it, so its table of jumps
 # is overwritten: whatever comes next leads to the label `opInterrupt`.
 
-const OpCount = ord(high(Op)) + 1
+const OpCount = ord(opNone)
 
 var
   isStopped: bool                       ## a stop was requested and is not done yet
@@ -759,17 +754,6 @@ proc floatLoop(r: Regs): bool =
     setFloat(addr r[0], i)
     setFloat(addr r[3], i)
 
-proc loopStep(r: Regs): bool =
-  ## The next round of a numeric loop, false at its end.
-  if r[2].kind != kInt: return floatLoop(r)
-  let rounds = cast[uint64](r[1].i)
-  if rounds == 0'u64: return false
-  let n = r[0].i + r[2].i
-  setInt(addr r[1], cast[int64](rounds - 1'u64))
-  setInt(addr r[0], n)
-  setInt(addr r[3], n)
-  result = true
-
 proc nextEntry(L: State; r: Regs) {.raises.} =
   ## `next` as iterator of a generic loop: r[4], r[5] = next(r[1], r[2]).
   if not next(r[1].t, r[2], addr r[4], addr r[5]): fail(L, "invalid key to 'next'")
@@ -835,21 +819,56 @@ proc storeClosure(outer: Closure; number: int; regs: Regs; a: int) =
     c.up.data[u] = if p.upvals[u].inStack: regs[p.upvals[u].idx].cell else: outer.up.data[p.upvals[u].idx]
   regs[a] = vClosure(c)
 
+proc directMeta(L: State; caller: ptr Frame; at: int; x, y, z: ptr Value; e: Event): bool {.inline.} =
+  ## A Lua function in the metatable of the first operand. A stack that has to grow, varargs and calls
+  ## through another metamethod use the general path.
+  if x.kind != kTable or x.t.meta == nil: return false
+  let f = findStr(x.t.meta, rawData(L.g.names)[ord(e)])
+  if f == nil or f.kind != kClosure: return false
+  let proto {.cursor.} = f.cl.p
+  let n = if z == nil: 2 else: 3
+  if proto.isVararg or proto.numParams > n or at + 1 + max(proto.maxStack, n) + Spare > L.stack.len: return false
+  let stack = rawData(L.stack)
+  copyValue(addr stack[at], f)
+  copyValue(addr stack[at + 1], x)
+  copyValue(addr stack[at + 2], y)
+  if z != nil: copyValue(addr stack[at + 3], z)
+  let frame = frameAfter(L, caller)
+  fill(frame, fkLua, at, at + 1, (if z == nil: 1 else: 0), 0, lkMeta, false)
+  frame.ip = cast[ptr Ins](cast[int](rawData(proto.code)) - sizeof(Ins))
+  result = true
+
 proc startOperation(L: State) {.raises, noinline.} =
   ## The rare cases of an instruction, which may call a metamethod or fail. They stand here and not in `run`, whose code
   ## has to fit in the first cache of the processor.
   let f = addr rawData(L.frames)[L.nf - 1]
   let cl {.cursor.} = rawData(L.stack)[int(f.fn)].cl
-  let i = insOf(L, f)
+  let i = f.ip[]
   let regs = cast[Regs](addr rawData(L.stack)[int(f.base)])
   let ks = rawData(cl.p.k)
   let a = int(i.a)
-  let b = int(i.b)
+  let b = int(i.sourceB)
   let c = int(i.c)
   template source(): ptr Value =
     ## RK
     (if b >= 0: addr regs[b and 255] else: addr ks[-1 - b])
-  var number = vInt(int64(c))
+  template direct(x, y, z: ptr Value; e: Event) =
+    if directMeta(L, f, int(f.base) + cl.p.maxStack + 1, x, y, z, e): return
+  case i.op
+  of opAdd .. opShr: direct(addr regs[b], addr regs[c], nil, Event(ord(evAdd) + ord(i.op) - ord(opAdd)))
+  of opAddK .. opShrK: direct(addr regs[b], addr ks[c], nil, Event(ord(evAdd) + ord(i.op) - ord(opAddK)))
+  of opUnm: direct(addr regs[b], addr regs[b], nil, evUnm)
+  of opBnot: direct(addr regs[b], addr regs[b], nil, evBnot)
+  of opLen: direct(addr regs[b], addr regs[b], nil, evLen)
+  of opEq, opNe: direct(addr regs[a], addr regs[c], nil, evEq)
+  of opLt, opNotLt: direct(addr regs[a], addr regs[c], nil, evLt)
+  of opLe, opNotLe: direct(addr regs[a], addr regs[c], nil, evLe)
+  of opGetTable: direct(addr regs[b], addr regs[c], nil, evIndex)
+  of opSetTable:
+    if regs[a].kind == kTable:
+      let p = find(regs[a].t, regs[c])
+      if p == nil or p.kind == kNil: direct(addr regs[a], addr regs[c], source(), evNewindex)
+  else: discard
   case i.op
   of opAdd .. opShr: startArith(L, i.op, addr regs[b], addr regs[c], b, c)
   of opAddK .. opShrK: startArith(L, Op(ord(i.op) - ord(opAddK) + ord(opAdd)), addr regs[b], addr ks[c], b, -1)
@@ -864,12 +883,16 @@ proc startOperation(L: State) {.raises, noinline.} =
   of opGeK, opNotGeK: startOrder(L, addr ks[c], addr regs[a], false)
   of opGetTabUp: startIndex(L, addr cl.up.data[b].v, addr ks[c], -2 - b)
   of opGetTable: startIndex(L, addr regs[b], addr regs[c], b)
-  of opGetInt: startIndex(L, addr regs[b], addr number, b)
+  of opGetInt:
+    let number = vInt(int64(c))
+    startIndex(L, addr regs[b], addr number, b)
   of opGetField: startIndex(L, addr regs[b], addr ks[c], b)
   of opSelf: startIndex(L, addr regs[a + 1], addr ks[c], b)
   of opSetTabUp: startSetIndex(L, addr cl.up.data[a].v, addr ks[c], source(), -2 - a)
   of opSetTable: startSetIndex(L, addr regs[a], addr regs[c], source(), a)
-  of opSetInt: startSetIndex(L, addr regs[a], addr number, source(), a)
+  of opSetInt:
+    let number = vInt(int64(c))
+    startSetIndex(L, addr regs[a], addr number, source(), a)
   of opSetField: startSetIndex(L, addr regs[a], addr ks[c], source(), a)
   else: discard
 
@@ -894,12 +917,6 @@ proc endMeta(L: State; f: ptr Frame; answer: ptr Value): bool {.noinline.} =
   else: return false
   result = true
 
-proc trapPlace(L: State; f: ptr Frame): ptr Ins {.noinline.} =
-  ## Where the instruction that runs stands if there is or was a hook. `f.ip` is up to date, also if a hook has moved the
-  ## code with the traps.
-  let at = pcOf(L, f)
-  result = addr codeFor(L, rawData(L.stack)[int(f.fn)].cl.p)[at - 1]
-
 proc run(L: State) {.raises.} =
   var regs: Regs
   var ks: Regs
@@ -915,11 +932,17 @@ proc run(L: State) {.raises.} =
     ## C compiler finds better registers then.
     break
 
+  template selectDispatch() =
+    # A hook may be installed or removed by a native call. Keep the choice local to this invocation of run,
+    # since a nested call can run another coroutine.
+    when not defined(lengi):
+      {.emit: ["dispatch = ", L.hookMask, " ? tracing : targets;"].}
+
   template refresh() =
     ## After a native function, which may have moved the stack and the frames. `savePc` was called before.
     frame = addr rawData(L.frames)[L.nf - 1]
     regs = cast[Regs](addr rawData(L.stack)[int(frame.base)])
-    if unlikely(L.hooks != nil): ip = trapPlace(L, frame)
+    selectDispatch()
 
   template savePc() =
     frame.ip = ip
@@ -1044,30 +1067,31 @@ proc run(L: State) {.raises.} =
       jumpIf(i, floatExpr == wanted)
     else:
       var r = false
-      if tryOrder(x[], y[], strict, r): jumpIf(i, r == wanted)
+      if x.kind < kTable and tryOrder(x[], y[], strict, r): jumpIf(i, r == wanted)
       else: startSlowly()
 
-  template getField(i: ptr Ins; t: ptr Value; isCall: bool) =
+  template getField(i: ptr Ins; t: ptr Value; isCall: untyped) =
     ## `isCall`: methods of strings are found directly.
     var p: ptr Value = nil
     var isNil = false
     if likely(t.kind == kTable):
-      p = findStr(t.t, ks[int(i.c)].s)
+      when isCall: p = findStr(t.t, ks[int(i.c)].s)
+      else: p = fieldSlot(t.t, ks[int(i.c)].s, i)
       if p == nil or p.kind == kNil:
         if t.t.meta == nil:
           p = nil
           isNil = true
         else:
           var isMissing = false
-          p = findField(L, t.t, ks[int(i.c)].s, isMissing)
+          p = findField(L, t.t, ks[int(i.c)].s, isMissing, (if isCall: i else: nil))
           isNil = isMissing
     elif isCall and t.kind == kStr and L.g.metas[ord(kStr)] != nil:
       let methods = findStr(L.g.metas[ord(kStr)], L.g.names[ord(evIndex)])
       if methods != nil and methods.kind == kTable:
-        p = findStr(methods.t, ks[int(i.c)].s)
+        p = fieldSlot(methods.t, ks[int(i.c)].s, i)
         if p == nil or p.kind == kNil:
           var isMissing = false
-          p = findField(L, methods.t, ks[int(i.c)].s, isMissing)
+          p = findField(L, methods.t, ks[int(i.c)].s, isMissing, nil)
           isNil = isMissing
     if likely(p != nil): copyValue(addr regs[int(i.a)], p)
     elif isNil: setNil(addr regs[int(i.a)])
@@ -1086,7 +1110,7 @@ proc run(L: State) {.raises.} =
     # has the order of `Op`. A jump leaves out what Nimony does at the end of a block: before `next` there must be no
     # variable of the branch that owns something.
     template label(name: string) = {.emit: [name, ": ;"].}
-    template next() = {.emit: ["++", ip, "; goto *targets[*(unsigned char*)", ip, "];"].}
+    template next() = {.emit: ["++", ip, "; goto *dispatch[*(unsigned char*)", ip, "];"].}
     {.emit: ["static void* targets[] = {&&opMove, &&opLoadI, &&opLoadK, &&opLoadNil, &&opLoadFalse, &&opLoadTrue, &&opGetUpval, ",
       "&&opSetUpval, &&opNewCell, &&opGetCell, &&opSetCell, &&opGetTabUp, &&opGetTable, ",
       "&&opGetInt, &&opGetField, &&opSetTabUp, &&opSetTable, &&opSetInt, &&opSetField, ",
@@ -1097,10 +1121,10 @@ proc run(L: State) {.raises.} =
       "&&opLt, &&opNotLt, &&opLe, &&opNotLe, &&opEqK, &&opNeK, &&opLtK, &&opNotLtK, &&opLeK, ",
       "&&opNotLeK, &&opGtK, &&opNotGtK, &&opGeK, &&opNotGeK, &&opCall, &&opTailCall, ",
       "&&opReturn, &&opReturn0, &&opReturn1, &&opForPrep, &&opForLoop, &&opTforPrep, ",
-      "&&opTforCall, &&opTforLoop, &&opSetList, &&opClosure, &&opVararg, &&opTbc, &&opClose, ",
-      "&&opTrap}; static void* saved[", OpCount, "];"].}
+      "&&opTforCall, &&opTforLoop, &&opSetList, &&opClosure, &&opVararg, &&opTbc, &&opClose}; ",
+      "static void* saved[", OpCount, "], *tracing[", OpCount, "]; void **dispatch;"].}
     if unlikely(jumpTable == nil):
-      {.emit: ["for (int j = 0; j < ", OpCount, "; j++) saved[j] = targets[j]; ", savedTable, " = (void*)saved; ",
+      {.emit: ["for (int j = 0; j < ", OpCount, "; j++) { saved[j] = targets[j]; tracing[j] = &&trace; } ", savedTable, " = (void*)saved; ",
         interruptTarget, " = &&opInterrupt; ", jumpTable, " = (void*)targets;"].}
 
   while true:
@@ -1109,13 +1133,21 @@ proc run(L: State) {.raises.} =
     cl = stack[int(frame.fn)].cl
     regs = cast[Regs](addr stack[int(frame.base)])
     ks = rawData(cl.p.k)
-    if likely(L.hooks == nil):
-      ip = frame.ip
-      jump 1
-    else: ip = addr codeFor(L, cl.p)[pcOf(L, frame)]
+    ip = frame.ip
+    jump 1
+    selectDispatch()
     while true:
       when not defined(lengi):
-        {.emit: ["goto *targets[*(unsigned char*)", ip, "];"].}         # the test of `case` is never reached
+        {.emit: ["goto *dispatch[*(unsigned char*)", ip, "]; trace: ;"].}
+      if L.hookMask != 0:
+        if L.hookMask == MaskCount and L.hooks.count > 1 and L.hooks.oldPc >= 0 and ip != addr rawData(cl.p.code)[0]:
+          dec L.hooks.count
+        else:
+          savePc()
+          traceStep(L)
+          refresh()
+      when not defined(lengi):
+        {.emit: ["goto *targets[*(unsigned char*)", ip, "];"].}
       case ip.op
       of opMove:
         label "opMove"
@@ -1147,7 +1179,15 @@ proc run(L: State) {.raises.} =
         next()
       of opSetUpval:
         label "opSetUpval"
-        putValue(addr cl.up.data[int(i.a)].v, operand(i.b), isTemporary(i.b))
+        let v: ptr Value = operand(i.b)
+        let d = addr cl.up.data[int(i.a)].v
+        if likely(v.kind < kStr and d.kind < kStr):
+          copyWords(d, v)
+          # A read back into the same register would only copy the value we just stored.
+          let read = cast[ptr Ins](cast[int](ip) + sizeof(Ins))
+          if read.op == opGetUpval and read.b == int32(i.a) and i.b >= 0 and
+              (i.b and 255'i32) == int32(read.a) and L.hookMask == 0: jump 1
+        else: putValue(d, v, isTemporary(i.b))
         next()
       of opNewCell:
         label "opNewCell"
@@ -1163,7 +1203,7 @@ proc run(L: State) {.raises.} =
         next()
       of opGetTabUp:
         label "opGetTabUp"
-        let t = addr cl.up.data[int(i.b)].v
+        let t = addr cl.up.data[int(i.b and 255'i32)].v
         getField(i, t, false)
         next()
       of opGetTable:
@@ -1190,7 +1230,7 @@ proc run(L: State) {.raises.} =
         next()
       of opGetField:
         label "opGetField"
-        let t = addr regs[int(i.b)]
+        let t = addr regs[int(i.b and 255'i32)]
         getField(i, t, false)
         next()
       of opSetTabUp:
@@ -1204,10 +1244,18 @@ proc run(L: State) {.raises.} =
         label "opSetTable"
         let t = addr regs[int(i.a)]
         let k = addr regs[int(i.c)]
-        let isRaw = likely(t.kind == kTable and (k.kind == kInt or k.kind == kStr) and
-          (t.t.meta == nil or not hasEvent(L, t.t.meta, evNewindex)))
+        let isRaw = likely(t.kind == kTable and (t.t.meta == nil or not hasEvent(L, t.t.meta, noNewindex)))
         if isRaw and k.kind == kInt: putInt(t.t, k.i, i.b)
-        elif isRaw: putStr(t.t, k[], i.b)
+        elif isRaw and k.kind == kStr: putStr(t.t, k[], i.b)
+        elif isRaw and k.kind >= kTable:
+          let v: ptr Value = operand(i.b)
+          let place = findObject(t.t, k[])
+          if place != nil:
+            noteField(t.t, v.kind)
+            putValue(place, v, isTemporary(i.b))
+          else:
+            savePc()
+            addKey(L, t.t, k[], v, isTemporary(i.b))
         else:
           startSlowly()
         next()
@@ -1222,15 +1270,16 @@ proc run(L: State) {.raises.} =
         label "opSetField"
         let t = addr regs[int(i.a)]
         let p = if likely(t.kind == kTable): findStr(t.t, ks[int(i.c)].s) else: nil
-        if likely(p != nil and (p.kind != kNil or t.t.meta == nil)):
+        if likely(t.kind == kTable and ((p != nil and p.kind != kNil) or t.t.meta == nil or
+            not hasEvent(L, t.t.meta, noNewindex))):
           let v: ptr Value = operand(i.b)
-          noteField(t.t, v.kind)
-          putValue(p, v, isTemporary(i.b))
-        elif t.kind == kTable and (t.t.meta == nil or not hasEvent(L, t.t.meta, evNewindex)):
-          savePc()
-          addKey(L, t.t, ks[int(i.c)], operand(i.b), isTemporary(i.b))
-        else:
-          startSlowly()
+          if p != nil:
+            noteField(t.t, v.kind)
+            putValue(p, v, isTemporary(i.b))
+          else:
+            savePc()
+            addKey(L, t.t, ks[int(i.c)], v, isTemporary(i.b))
+        else: startSlowly()
         next()
       of opNewTable:
         label "opNewTable"
@@ -1239,7 +1288,7 @@ proc run(L: State) {.raises.} =
         next()
       of opSelf:
         label "opSelf"
-        copyValue(addr regs[int(i.a) + 1], addr regs[int(i.b)])
+        copyValue(addr regs[int(i.a) + 1], addr regs[int(i.b and 255'i32)])
         let t = addr regs[int(i.a) + 1]
         getField(i, t, true)
         next()
@@ -1366,7 +1415,7 @@ proc run(L: State) {.raises.} =
       of opLen:
         label "opLen"
         let v = addr regs[int(i.b)]
-        if v.kind == kTable and (v.t.meta == nil or not hasEvent(L, v.t.meta, evLen)):
+        if v.kind == kTable and (v.t.meta == nil or noLen in v.t.meta.e.missing):
           let n = length(v.t)
           setInt(addr regs[int(i.a)], n)
         elif v.kind == kStr:
@@ -1501,14 +1550,20 @@ proc run(L: State) {.raises.} =
         if rawData(L.stack)[fn].kind == kClosure:
           # The new function takes the frame and returns to the same caller.
           let place = int(frame.fn)
-          moveResults(L, fn, nargs + 1, place, -1)
-          let callee {.cursor.} = rawData(L.stack)[place].cl
+          let stack = rawData(L.stack)
+          let callee {.cursor.} = stack[fn].cl
+          for j in 0 .. nargs: moveValue(addr stack[place + j], addr stack[fn + j])
+          L.top = place + nargs + 1
           var newBase = 0
           var extra = 0
-          dec L.nf
-          prepareLua(L, callee, place, nargs, newBase, extra)
-          inc L.nf
-          fill(frame, fkLua, place, newBase, int(frame.nres), extra, frame.link, frame.isQuick)
+          if likely(nargs == callee.p.numParams and place + 1 + callee.p.maxStack + Spare <= L.stack.len):
+            newBase = place + 1
+          else:
+            dec L.nf
+            prepareLua(L, callee, place, nargs, newBase, extra)
+            inc L.nf
+          frame.places = packed(newBase, place)
+          frame.counts = packed(frame.nres, extra)
           frame.flags = {ffTail}
           if L.hookMask != 0:
             frame.isQuick = false
@@ -1551,7 +1606,10 @@ proc run(L: State) {.raises.} =
       of opReturn1:
         label "opReturn1"
         let f = frame
-        if likely(f.isQuick and int(f.nres) <= 1):
+        if likely(f.isQuick and int(f.nres) == 1):
+          moveValue(addr rawData(L.stack)[int(f.fn)], addr regs[int(i.a)])
+          returnToCaller()
+        elif f.isQuick and int(f.nres) < 1:
           if int(f.nres) != 0: moveValue(addr rawData(L.stack)[int(f.fn)], addr regs[int(i.a)])
           if int(f.nres) < 0: L.top = int(f.fn) + 1
           returnToCaller()
@@ -1579,22 +1637,6 @@ proc run(L: State) {.raises.} =
             setInt(addr r[3], n)
             jump int(i.b)
         elif floatLoop(r): jump int(i.b)
-        next()
-      of opTrap:
-        label "opTrap"
-        if countStep(L, frame, ip): jump -1
-        else:
-          savePc()
-          traceStep(L)
-          refresh()
-          let pc = pcOf(L, frame)
-          let real = cl.p.code[pc - 1]
-          if L.hookMask == 0: jump -1
-          elif int(real.b) != -1 or (real.op != opJmp and real.op != opForLoop):
-            L.hooks.trap[pc - 1] = real             # executed next
-            L.hooks.trapAt = pc - 1
-            jump -1
-          elif real.op == opJmp or loopStep(cast[Regs](addr regs[int(real.a)])): jump -1    # it jumps to itself
         next()
       of opTforPrep:
         label "opTforPrep"
@@ -1655,7 +1697,7 @@ proc run(L: State) {.raises.} =
         let have = int(frame.nvar)
         let isOpen = i.c == 0'u16
         let wanted = if isOpen: have else: int(i.c) - 1
-        let first = int(i.a)              # `refresh` changes the instruction if there is a hook
+        let first = int(i.a)
         let to = base() + first
         ensureStack(L, to + wanted)
         refresh()

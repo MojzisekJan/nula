@@ -199,6 +199,8 @@ proc replacement(L: State; m: Matcher; by: Value; first, last: int): Value {.rai
     if by.t.meta != nil: return getIndex(L, by, key)
     let p = find(by.t, key)
     return (if p == nil: vNil() else: p[])
+  if m.level == 0:
+    return callValue(L, by, part(m, first, last), vNil(), 1)
   let fn = L.top
   push(L, by)
   let count = pushCaptures(L, m, first, last)
@@ -225,10 +227,15 @@ proc strGsub(L: State; base, n: int): int {.nimcall, raises.} =
   var previous = NoMatch
   var count = 0'i64
   if not isAnchored and limit > 0: prepare(L, m, 0)
+  let one = singleByte(m)
   while count < limit:
     i = nextStart(m, i)
-    restart m
-    let last = match(L, m, i, (if isAnchored: 1 else: 0))
+    var last = i + 1
+    if one:
+      if i == m.srcLen: break
+    else:
+      restart m
+      last = match(L, m, i, (if isAnchored: 1 else: 0))
     if last != NoMatch and last != previous:
       inc count
       let v = if by.kind == kStr: by else: replacement(L, m, by, i, last)

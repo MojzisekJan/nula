@@ -1050,15 +1050,15 @@ proc imports(api: var NativeApi): string =
   for name in ["hookSteps","getcell","cell","integer","asint","loopHook","truth","literal","resultAt","neg","lnot","length","bnot","positiveLimit","forNext","leaveScope","returnClosed"]:
     result.add decl(api,name,1)
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","eq","lt","le","ne","gt","ge",
-               "env","pauses","setcell","makeFn","get","sizedTable","constructed","appendResults","here","power","band","bor","bxor","shiftLeft","shiftRight","deferClose"]: result.add decl(api,name,2)
-  for name in ["capture","put","putraw","forStart","forRemaining"]: result.add decl(api,name,3)
+               "env","pauses","setcell","makeFn","sizedTable","constructed","appendResults","here","power","band","bor","bxor","shiftLeft","shiftRight","deferClose"]: result.add decl(api,name,2)
+  for name in ["capture","putraw","forStart","forRemaining"]: result.add decl(api,name,3)
   for name in ["neg","length","bnot"]: result.add decl(api,name & "Named",2)
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","get",
                "power","band","bor","bxor","shiftLeft","shiftRight"]: result.add decl(api,name & "Named",3)
   result.add decl(api,"putNamed",4) & decl(api,"catListNamed",3,1)
   result.add decl(api,"catList",2,1) & decl(api,"appendPrivate",2)
   result.add decl(api,"pauseAt",3,2) & decl(api,"restoreAt",2,1)
-  result.add decl(api,"arg",3,2) & decl(api,"invoke",4,2) & decl(api,"invokeNamed",6,2) & decl(api,"tailCall",6,2) & decl(api,"rest",3,2) & decl(api,"give",3,1) &
+  result.add decl(api,"arg",3,2) & decl(api,"invokeNamed",6,2) & decl(api,"tailCall",6,2) & decl(api,"rest",3,2) & decl(api,"give",3,1) &
     decl(api,"invokeAt",7,2) & decl(api,"collect",2,1) & decl(api,"safeCollect",2,1) & decl(api,"initLocals",2,1) & decl(api,"initMain",2,1) & decl(api,"debugLocals",2,1)
 
 proc newDynamic(): Dynamic =

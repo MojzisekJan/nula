@@ -139,7 +139,7 @@ proc findLoader(L: State; base: int; name: string) {.raises.} =
     L.top = fn + 2
     let r = L.stack[fn]
     if r.kind == kClosure or r.kind == kNative: return
-    if r.kind == kStr: msg.add "\n\t" & r.s.s
+    if r.kind == kStr or isNumber(r): msg.add "\n\t" & toText(L, r)
     L.top = fn
     inc i
 

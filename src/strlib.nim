@@ -7,11 +7,7 @@ import value, numbers, opcodes, tables, state, vm, arith, args, patterns, format
 
 proc endPosition(L: State; base, n, arg: int; default: int64; len: int): int64 {.raises.} =
   ## The last position of a range, at most `len`.
-  let i = optionalInt(L, base, n, arg, default)
-  if i > int64(len): int64(len)
-  elif i >= 0: i
-  elif i < -int64(len): 0'i64
-  else: int64(len) + i + 1
+  min(position(optionalInt(L, base, n, arg, default), len), int64(len))
 
 # ---- simple functions ----
 
@@ -27,38 +23,28 @@ proc strSub(L: State; base, n: int): int {.nimcall, raises.} =
   push(L, cutText(at(textOf(s), int(first) - 1), int(last - first) + 1))
   result = 1
 
-proc strReverse(L: State; base, n: int): int {.nimcall, raises.} =
+template pushChanged(L: State; base, n: int; changed: untyped) =
+  ## Pushes a string with the length of the argument. `changed` gives the character at `i` of the text `p`.
   let s = checkStr(L, base, n, 1)
-  let len = s.s.len
+  let len {.inject.} = s.s.len
   checkMemory(L, len)
-  let p = textOf(s)
+  let p {.inject.} = textOf(s)
   var r = newText(len)
   let to = beginStore(r, len)
-  for i in 0 ..< len: to[i] = p[len - 1 - i]
+  for i {.inject.} in 0 ..< len: to[i] = changed
   endStore(r)
   push(L, vStr(r))
+
+proc strReverse(L: State; base, n: int): int {.nimcall, raises.} =
+  pushChanged(L, base, n, p[len - 1 - i])
   result = 1
 
 proc strLower(L: State; base, n: int): int {.nimcall, raises.} =
-  let s = checkStr(L, base, n, 1)
-  checkMemory(L, s.s.len)
-  let p = textOf(s)
-  var r = newText(s.s.len)
-  let to = beginStore(r, s.s.len)
-  for i in 0 ..< s.s.len: to[i] = lower(p[i])
-  endStore(r)
-  push(L, vStr(r))
+  pushChanged(L, base, n, lower(p[i]))
   result = 1
 
 proc strUpper(L: State; base, n: int): int {.nimcall, raises.} =
-  let s = checkStr(L, base, n, 1)
-  checkMemory(L, s.s.len)
-  let p = textOf(s)
-  var r = newText(s.s.len)
-  let to = beginStore(r, s.s.len)
-  for i in 0 ..< s.s.len: to[i] = upper(p[i])
-  endStore(r)
-  push(L, vStr(r))
+  pushChanged(L, base, n, upper(p[i]))
   result = 1
 
 proc strRep(L: State; base, n: int): int {.nimcall, raises.} =

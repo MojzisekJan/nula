@@ -66,17 +66,26 @@ proc strRep(L: State; base, n: int): int {.nimcall, raises.} =
   let count = checkInt(L, base, n, 2)
   let sep = if isAbsent(L, base, n, 3): "" else: checkString(L, base, n, 3)
   result = 1
-  let size = int64(s.s.len + sep.len)
+  let size = s.s.len + sep.len
   if count <= 0 or size == 0:
     push(L, vStr(""))
     return
-  if size > MaxText div count: failNative(L, "resulting string too large")
-  checkMemory(L, int(size * count))
-  var r = newStringOfCap(int(size * count))
-  for i in 1'i64 ..< count:
-    r.add s.s
-    r.add sep
-  r.add s.s
+  if int64(size) > MaxText div count: failNative(L, "resulting string too large")
+  if count == 1:
+    push(L, L.stack[base])
+    return
+  let total = size * int(count) - sep.len
+  checkMemory(L, total)
+  var r = newText(total)
+  let to = beginStore(r, total)
+  copyMem(to, textOf(s), s.s.len)
+  if sep.len > 0: copyMem(at(to, s.s.len), readRawData(sep), sep.len)
+  var done = size
+  while done < total:           # each time as much as is there already
+    let n = min(done, total - done)
+    copyMem(at(to, done), to, n)
+    done = done + n
+  endStore(r)
   push(L, vStr(r))
 
 proc strByte(L: State; base, n: int): int {.nimcall, raises.} =

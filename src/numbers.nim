@@ -5,7 +5,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, chars
+import value, chars, bytes
 
 {.passL: "-lm".}
 
@@ -281,8 +281,7 @@ proc parseNumber*(s: string; r: var Value): bool =
 proc formatFloat*(f: float; format: cstring): string =
   var buf {.noinit.}: array[128, char]
   let n = cSnprintf(addr buf[0], csize_t(128), format, cdouble(f))
-  result = newStringOfCap(int(n))
-  for i in 0 ..< min(int(n), 127): result.add buf[i]
+  result = textFrom(cast[Text](addr buf[0]), min(int(n), 127))
 
 proc floatToText*(f: float): string =
   result = formatFloat(f, cstring"%.14g")

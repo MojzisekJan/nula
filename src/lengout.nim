@@ -2,6 +2,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 import syntax, parser, value
+from lexer import chunkId
 
 type Bounds = object
   known: bool
@@ -31,7 +32,7 @@ type
     fields: seq[Member]
     indexed, iterating, top: bool
   Generator = object
-    code, defs, globals, reason: string
+    code, defs, globals, reason, chunk: string
     active, callDepth: int
     instances: seq[Instance]
     funcs, layouts: seq[int]
@@ -74,6 +75,10 @@ proc node(t: Tree; id: int32): SynNode = t.nodes[int(id)]
 proc local(id: int32): string = "v." & $id
 proc fn(id: int): string = "fn." & $id
 proc line(g: var Generator; s: string) = g.code.add "  " & s & "\n"
+proc stop(g: Generator; n: SynNode; why: string): string =
+  ## Code that ends the program with a message.
+  "(call failed.0 " & escape(g.chunk & ":" & $n.line & ": " & why, false) & ")"
+
 proc declare(g: var Generator; name, rhs: string) =
   line(g, "(var :" & name & " . (i 64) " & rhs & ")")
 
@@ -102,17 +107,21 @@ proc bounds(g: Generator; t: Tree; id: int32; depth = 0): Bounds =
 proc integerOp(g: var Generator; n: SynNode; id: int32; a, b: string): string {.raises.} =
   case n.op
   of oMod, oIdiv:
-    # Leng truncates signed division. Lua rounds down.
+    # Leng truncates signed division. Lua rounds down. The processor cannot divide the lowest integer by -1.
     let rem = "rem." & $id
-    line(g, "(if (elif (eq " & b & " 0) (stmts (call stop.0 (conv (i 32) 1)))))")
-    declare(g, rem, "(mod (i 64) " & a & " " & b & ")")
+    let why = if n.op == oMod: "attempt to perform 'n%0'" else: "attempt to divide by zero"
+    let plain = "(if (elif (neq " & b & " -1) (stmts (asgn "
+    line(g, "(if (elif (eq " & b & " 0) (stmts " & stop(g, n, why) & ")))")
+    declare(g, rem, "0")
+    line(g, plain & rem & " (mod (i 64) " & a & " " & b & ")))))")
     result = "quot." & $id
     let fix = "(and (neq " & rem & " 0) (neq (lt " & rem & " 0) (lt " & b & " 0)))"
     if n.op == oMod:
       declare(g, result, rem)
       line(g, "(if (elif " & fix & " (stmts (asgn " & result & " (add (i 64) " & rem & " " & b & ")))))")
     else:
-      declare(g, result, "(div (i 64) " & a & " " & b & ")")
+      declare(g, result, "(sub (i 64) 0 " & a & ")")
+      line(g, plain & result & " (div (i 64) " & a & " " & b & ")))))")
       line(g, "(if (elif " & fix & " (stmts (asgn " & result & " (sub (i 64) " & result & " 1)))))")
   of oShl, oShr:
     # Negative counts reverse direction. Never shift a C value by 64.
@@ -385,7 +394,7 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
         else:
           g.bounds[int(n.a) + 3] = Bounds(known: true, lo: min(lowBound.lo, highBound.lo), hi: max(lowBound.hi, highBound.hi))
       let done = endLabel(n.d)
-      line(g, "(if (elif (eq " & step & " 0) (stmts (call stop.0 (conv (i 32) 1)))))")
+      line(g, "(if (elif (eq " & step & " 0) (stmts " & stop(g, n, "'for' step is zero") & ")))")
       line(g, "(while (or (and (lt 0 " & step & ") (le " & counter & " " & bound & "))" &
         " (and (lt " & step & " 0) (le " & bound & " " & counter & "))) (stmts")
       g.kinds[int(n.a) + 3] = tyInt
@@ -470,7 +479,7 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
 include lengdynamic
 proc staticLeng(source, name: string; error: var string): string =
   ## Return no partial output if any statement requires the Lua runtime.
-  var g = Generator(code: "", defs: "", globals: "", reason: "", active: -1, callDepth: 0,
+  var g = Generator(code: "", defs: "", globals: "", reason: "", chunk: chunkId("@" & name), active: -1, callDepth: 0,
     instances: @[], funcs: @[], layouts: @[], assigned: @[], tables: @[], shared: @[], typeCount: 0, popTab: -1, vectorOwner: @[],
     kinds: @[], bounds: @[], sizes: @[])
   result = ""
@@ -524,6 +533,14 @@ proc staticLeng(source, name: string; error: var string): string =
  (proc :suffix.0 (params (param :buf.0 . (ptr (c 8))) (param :dot.0 . (ptr (c 8))))
   (ptr (c 8)) (pragmas (importc "strcat") (header "<string.h>")) .)
  (proc :stop.0 (params (param :status.0 . (i 32))) . (pragmas (importc "exit") (header "<stdlib.h>")) .)
+ (proc :flush.0 (params (param :file.0 . (ptr (c 8)))) (i 32) (pragmas (importc "fflush") (header "<stdio.h>")) .)
+ (proc :message.0 (params (param :fd.0 . (i 32)) (param :fmt.0 . (ptr (c 8))) (param :va.0 . (varargs))) (i 32)
+  (pragmas (importc "dprintf") (header "<stdio.h>")) .)
+ (gvar :program.0 . (ptr (c 8)) .)
+ (proc :failed.0 (params (param :why.0 . (ptr (c 8)))) . . (stmts
+  (call flush.0 (nil))
+  (call message.0 (conv (i 32) 2) "%s: %s\0A" program.0 why.0)
+  (call stop.0 (conv (i 32) 1))))
  (proc :alloc.0 (params (param :len.0 . (u 64)) (param :size.0 . (u 64))) (aptr (u 8))
   (pragmas (importc "calloc") (header "<stdlib.h>")) .)
  (proc :grow.0 (params (param :p.0 . (aptr (u 8))) (param :size.0 . (u 64))) (aptr (u 8))
@@ -531,8 +548,8 @@ proc staticLeng(source, name: string; error: var string): string =
  (proc :clear.0 (params (param :p.0 . (aptr (u 8))) (param :v.0 . (i 32)) (param :len.0 . (u 64))) (aptr (u 8))
   (pragmas (importc "memset") (header "<string.h>")) .)
  (proc :release.0 (params (param :data.0 . (aptr (u 8)))) . (pragmas (importc "free") (header "<stdlib.h>")) .)
-""" & g.globals & g.defs & " (proc :main.0 (params) (i 32) (pragmas (exportc \"main\")) (stmts\n" &
-      init & g.code & cleanup & "  (ret (conv (i 32) 0)))))\n"
+""" & g.globals & g.defs & " (proc :main.0 (params (param :count.0 . (i 32)) (param :args.0 . (aptr (ptr (c 8)))))" &
+      " (i 32) (pragmas (exportc \"main\")) (stmts\n  (asgn program.0 (pat args.0 0))\n" & init & g.code & cleanup & "  (ret (conv (i 32) 0)))))\n"
   except:
     if g.reason.len > 0: error = g.reason
 

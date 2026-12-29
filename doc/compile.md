@@ -340,7 +340,7 @@ A returned closure must have a single local owner. Aliases, forwarding,
 nested captures, general tables, dynamic calls, coroutines, metatables,
 `load` and most library functions are outside this subset. Supported code
 does not reproduce Lua tracebacks. A zero integer divisor, a zero loop step
-or an allocation failure exits with status 1.
+or an allocation failure prints a message and exits with status 1.
 
 ## Inspecting a build
 

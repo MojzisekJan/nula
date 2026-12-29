@@ -148,6 +148,19 @@ for name in specialize captures tail tables targets; do
   cmp expected actual
 done
 
+# Errors in programs without the general runtime.
+echo 'local function f(n) return 100 // n end print(f(5)) print(f(0))' > divide.lua
+printf 'print("before")\nlocal function f(n)\n  return 100 %% n end\nprint(f(0))' > remainder.lua
+echo 'local s = 0 print(1) for i = 1, 5, s do print(i) end' > step.lua
+for name in divide remainder step; do
+  ./compiler compile --static-only "$name.lua"
+  if "$ref" "$name.lua" > expected 2> message; then fail "$name.lua"; fi
+  if "./$name" > actual 2> log; then fail "$name"; fi
+  cmp expected actual
+  # Without the name of the program.
+  test "$(head -n 1 message | sed 's/^[^:]*: //')" = "$(sed 's/^[^:]*: //' log)"
+done
+
 cat > edge.lua <<'LUA'
 #!/usr/bin/env lua
 local a, b = 0, 0

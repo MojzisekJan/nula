@@ -217,10 +217,10 @@ proc pushItem(g: var Generator; t: Tree; n: SynNode; tab: int; arg: int32) {.rai
   line(g, "(if (elif (eq " & size & " " & cap & ") (stmts")
   # All supported elements occupy eight bytes on this target. Keep the
   # doubled capacity in the positive range of a signed 64-bit byte count.
-  line(g, "(if (elif (le 576460752303423488 " & cap & ") (stmts (call stop.0 (conv (i 32) 1)))))")
+  line(g, "(if (elif (le 576460752303423488 " & cap & ") (stmts (call failed.0 \"not enough memory\"))))")
   line(g, "(asgn " & cap & " (mul (i 64) " & cap & " 2))")
   line(g, "(asgn " & name & " (cast " & typ & " (call grow.0 " & name & " (mul (i 64) " & cap & " 8))))")
-  line(g, "(if (elif (eq " & name & " (nil)) (stmts (call stop.0 (conv (i 32) 1)))))")
+  line(g, "(if (elif (eq " & name & " (nil)) (stmts (call failed.0 \"not enough memory\"))))")
   line(g, ")))")
   line(g, "(asgn (pat " & name & " " & size & ") " & value.code & ")")
   line(g, "(asgn " & size & " (add (i 64) " & size & " 1))")
@@ -343,12 +343,12 @@ proc storage(g: Generator; tab: int; init, cleanup: var string) =
   if mode in {tmFlags, tmSparse}:
     let bits = if mode == tmFlags: name else: "used." & $tab
     init.add "  (var :" & bits & " . (aptr (u 8)) (cast (aptr (u 8)) (call alloc.0 " & $g.sizes[tab] & " 1)))\n"
-    init.add "  (if (elif (eq " & bits & " (nil)) (stmts (call stop.0 (conv (i 32) 1)))))\n"
+    init.add "  (if (elif (eq " & bits & " (nil)) (stmts (call failed.0 \"not enough memory\"))))\n"
     cleanup.add "  (call release.0 " & bits & ")\n"
   if mode == tmFlags or g.tables[tab].item == tyUnknown: return
   let typ = "(aptr " & nativeType(g.tables[tab].item, -1) & ")"
   let size = if mode == tmVector: "8" else: $g.sizes[tab]
   init.add "  (var :" & cap & " . (i 64) " & size & ")\n"
   init.add "  (var :" & name & " . " & typ & " (cast " & typ & " (call alloc.0 " & cap & " 8)))\n"
-  init.add "  (if (elif (eq " & name & " (nil)) (stmts (call stop.0 (conv (i 32) 1)))))\n"
+  init.add "  (if (elif (eq " & name & " (nil)) (stmts (call failed.0 \"not enough memory\"))))\n"
   cleanup.add "  (call release.0 " & name & ")\n"

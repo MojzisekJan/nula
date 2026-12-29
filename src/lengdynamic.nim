@@ -1,6 +1,5 @@
 import std/syncio
 from std/tables import Table, initTable, getOrDefault, `[]=`
-from lexer import chunkId
 include lengmodules
 const DebugLib = slurp("nativedebug.h")
 const OsLib = slurp("nativeos.h")

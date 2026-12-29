@@ -249,6 +249,7 @@ proc strGsub(L: State; base, n: int): int {.nimcall, raises.} =
       inc count
       let v = if by.kind == kStr: by else: replacement(L, m, by, i, last)
       if truthy(v):
+        if copied == 0 and r.len == 0: r = takeScratch()
         addBytes(r, at(m.src, copied), i - copied)
         if by.kind == kStr: addExpanded(L, r, m, by.s, i, last)
         elif v.kind == kStr: r.add v.s.s
@@ -264,7 +265,7 @@ proc strGsub(L: State; base, n: int): int {.nimcall, raises.} =
   if copied > 0 or r.len > 0:
     checkMemory(L, r.len + m.srcLen - copied)
     addBytes(r, at(m.src, copied), m.srcLen - copied)
-    push(L, vStr(r))
+    push(L, finished(r))
   else: push(L, vStr(s))
   push(L, vInt(count))
   result = 2

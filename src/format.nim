@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, chars, bytes, state, args, baselib, patterns
+import value, numbers, chars, bytes, state, args, baselib, patterns, texts
 
 proc printInt(buf: ptr char; n: csize_t; fmt: cstring; v: clonglong): cint {.
   importc: "snprintf", header: "<stdio.h>", varargs.}
@@ -168,7 +168,7 @@ proc strFormat*(L: State; base, n: int): int {.nimcall, raises.} =
   let whole = checkStr(L, base, n, 1)
   let format = whole.s
   let p = textOf(whole)
-  var s = newStringOfCap(format.len + 16)
+  var s = takeScratch()
   var arg = 1
   var i = 0
   while i < format.len:
@@ -198,5 +198,5 @@ proc strFormat*(L: State; base, n: int): int {.nimcall, raises.} =
       if spec.len == 1 or not isLetter(spec[spec.len - 1]):
         failNative(L, "invalid conversion '" & spec & "' to 'format'")
       addItem(L, s, spec, base, n, arg)
-  push(L, vStr(s))
+  push(L, finished(s))
   result = 1

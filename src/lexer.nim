@@ -146,6 +146,7 @@ proc failNear(x: var Lexer; msg: string; kind: Tok) {.raises, noreturn.} =
   fail(x, msg & " near " & near)
 
 proc failHere*(x: var Lexer; msg: string) {.raises, noreturn.} =
+  if x.tok.kind == tkChar and x.tok.c == '\0': fail(x, msg)      # the original has no token with the number 0
   let near = nearText(x, x.tok.kind, x.tok.c)
   fail(x, msg & " near " & near)
 

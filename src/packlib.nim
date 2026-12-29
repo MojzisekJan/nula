@@ -3,6 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
+import std / strutils
 import value, tables, state, vm, args, files, chunks, baselib, oslib
 
 const
@@ -11,44 +12,20 @@ const
   DefaultCPath = "/usr/local/lib/lua/5.4/?.so;/usr/local/lib/lua/5.4/loadall.so;./?.so"
   NoLibraries = "dynamic libraries not enabled; check your Lua installation"
 
-proc findText(s, what: string; first = 0): int =
-  for i in first .. s.len - what.len:
-    var j = 0
-    while j < what.len and s[i + j] == what[j]: inc j
-    if j == what.len: return i
-  result = -1
-
-proc replaced(s, what, by: string): string =
-  if what.len == 0: return s
-  result = ""
-  var i = 0
-  while true:
-    let at = findText(s, what, i)
-    if at < 0: break
-    result.add substr(s, i, at - 1)
-    result.add by
-    i = at + what.len
-  result.add substr(s, i)
-
 # ---- searching files ----
 
 proc searchPath(name, path, separator, by: string; found: var string): bool =
   ## `found` is the name of a file, or the list of all that were tried.
-  let list = replaced(path, "?", replaced(name, separator, by))
-  var i = 0
-  while i <= list.len:
-    var e = findText(list, ";", i)
-    if e < 0: e = list.len
-    let file = substr(list, i, e - 1)
-    if e > i:
+  let list = replace(path, "?", replace(name, separator, by))
+  for file in split(list, ';'):
+    if file.len > 0:
       let f = openFile(file, "r")
       if f != nil:
         var h = FileHandle(f: f, kind: hkFile)
         discard close(h)
         found = file
         return true
-    i = e + 1
-  found = "no file '" & replaced(list, ";", "'\n\tno file '") & "'"
+  found = "no file '" & replace(list, ";", "'\n\tno file '") & "'"
   result = false
 
 proc luaSearchPath(L: State; base, n: int): int {.nimcall, raises.} =
@@ -114,7 +91,7 @@ proc searchC(L: State; base, n: int): int {.nimcall, raises.} =
 proc searchCRoot(L: State; base, n: int): int {.nimcall, raises.} =
   ## The library of the first part of the name can hold the module.
   let name = checkString(L, base, n, 1)
-  let dot = findText(name, ".")
+  let dot = find(name, ".")
   if dot < 0: return 0
   var found = ""
   if findModule(L, base, substr(name, 0, dot - 1), "cpath", found): loadError(L, name, found, NoLibraries)
@@ -174,7 +151,7 @@ proc initialPath(L: State; variable, default: string): string =
   var given = ""
   let isIgnored = truthy(getStr(L.g.registry, "LUA_NOENV"))
   if isIgnored or not (environment(variable & "_5_4", given) or environment(variable, given)): return default
-  let at = findText(given, ";;")
+  let at = find(given, ";;")
   if at < 0: return given
   result = substr(given, 0, at - 1)
   if at > 0: result.add ";"

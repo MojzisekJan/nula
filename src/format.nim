@@ -5,6 +5,8 @@
 
 import value, numbers, chars, bytes, state, args, baselib, patterns, texts
 
+proc printCharacter(buf: ptr char; n: csize_t; fmt: cstring; v: cint): cint {.
+  importc: "snprintf", header: "<stdio.h>", varargs.}
 proc printInt(buf: ptr char; n: csize_t; fmt: cstring; v: clonglong): cint {.
   importc: "snprintf", header: "<stdio.h>", varargs.}
 proc printFloat(buf: ptr char; n: csize_t; fmt: cstring; v: cdouble): cint {.
@@ -125,7 +127,7 @@ proc addPointer(L: State; s: var string; spec: string; v: Value) {.raises.} =
 proc addCharacter(s: var string; spec: string; code: int64) =
   var b {.noinit.}: Buffer
   var f = spec
-  let n = printInt(addr b[0], csize_t(BufferSize), toCString(f), clonglong(code and 255))
+  let n = printCharacter(addr b[0], csize_t(BufferSize), toCString(f), cint(code and 255))
   addBuffer(s, b, n)
 
 proc nextSpec(L: State; format: string; start: int): string {.raises.} =

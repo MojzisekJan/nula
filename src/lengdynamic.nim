@@ -1,4 +1,5 @@
 import std/syncio
+from std/tables import Table, initTable, getOrDefault, `[]=`
 from lexer import chunkId
 include lengmodules
 const DebugLib = slurp("nativedebug.h")
@@ -30,8 +31,7 @@ type
     frameSize: int
     mutableEnv, tracing, saveBodies: bool
     direct, buffers: seq[bool]
-    interned: seq[string]
-    ids: seq[int]
+    interned: Table[string, int]
     fn, serial, used, peak, constants: int
   Arguments = object
     start, count: int
@@ -102,10 +102,9 @@ proc constant(d: var Dynamic; init: string): string =
   inc d.constants
 
 proc strConst(d: var Dynamic; s: string): string =
-  for i in 0 ..< d.interned.len:
-    if d.interned[i] == s: return call("literal", $d.ids[i])
-  d.interned.add s
-  d.ids.add d.constants
+  let known = d.interned.getOrDefault(s, -1)
+  if known >= 0: return call("literal", $known)
+  d.interned[s] = d.constants
   result = constant(d, "bytes(" & escape(s, true) & "," & $s.len & ")")
 
 proc envRef(t: Tree; fn, idx: int): bool =
@@ -1030,7 +1029,7 @@ proc imports(api: var NativeApi): string =
     decl(api,"invokeAt",7,2) & decl(api,"collect",2,1) & decl(api,"safeCollect",2,1) & decl(api,"initLocals",2,1) & decl(api,"debugLocals",2,1)
 
 proc newDynamic(): Dynamic =
-  result = Dynamic(buffers: @[], dispatch: "", metadata: "", details: "", lines: "", tail: 0, direct: @[], interned: @[], ids: @[], code: "", init: "", reason: "",
+  result = Dynamic(buffers: @[], dispatch: "", metadata: "", details: "", lines: "", tail: 0, direct: @[], interned: initTable[string, int](), code: "", init: "", reason: "",
     fn: 0, serial: 0, used: 0, peak: 0, constants: 0, live: 0, held: 0, locals: @[], closers: @[], offsets: @[], frameSize: 0, unit: 0, offset: 0, mutableEnv: false, tracing: false, saveBodies: false)
 
 include lengplugin

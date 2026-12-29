@@ -159,10 +159,17 @@ proc undump*(data: string; name: string; error: var string): Proto =
   var i = 0
   while i < expected.len and i < data.len and data[i] == expected[i]: inc i
   if i < expected.len and i < data.len:
-    error = name & ": bad binary format (" & (if i < 4: "not a binary chunk" elif i == 4: "version mismatch"
-      elif i == 5: "format mismatch" elif i < 12: "corrupted chunk" elif i == 12: "Instruction size mismatch"
-      elif i == 13: "lua_Integer size mismatch" elif i == 14: "lua_Number size mismatch"
-      elif i < 23: "integer format mismatch" else: "float format mismatch") & ")"
+    let what = case i
+      of 0 .. 3: "not a binary chunk"
+      of 4: "version mismatch"
+      of 5: "format mismatch"
+      of 6 .. 11: "corrupted chunk"
+      of 12: "Instruction size mismatch"
+      of 13: "lua_Integer size mismatch"
+      of 14: "lua_Number size mismatch"
+      of 15 .. 22: "integer format mismatch"
+      else: "float format mismatch"
+    error = name & ": bad binary format (" & what & ")"
     return nil
   r.at = expected.len + 1
   if data.len >= r.at + Marker.len and substr(data, r.at, r.at + Marker.len - 1) != Marker:

@@ -166,9 +166,7 @@ proc readNumber(L: State; f: CFile): bool {.raises.} =
 
 proc readLine(L: State; f: CFile; keepEnd: bool): bool {.raises.} =
   var s = ""
-  let ended = readLineOf(f, s)
-  result = ended or s.len > 0
-  if ended and keepEnd: s.add '\n'
+  result = readLineOf(f, s, keepEnd) or s.len > 0
   push(L, vStr(s))
 
 proc readFormat(L: State; f: CFile; base, n, arg: int): bool {.raises.} =

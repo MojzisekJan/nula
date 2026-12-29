@@ -167,10 +167,10 @@ proc setBuffer*(f: CFile; mode: int; size: int64): bool =
   when defined(lengi): result = m == m
   else: result = cSetvbuf(f, nil, m, cast[csize_t](size)) == cint(0)
 
-proc readLineOf*(f: CFile; s: var string): bool =
-  ## Appends a line without its end. False if the file ended before the end of the line.
+proc readLineOf*(f: CFile; s: var string; keepsEnd = false): bool =
+  ## Reads a line into the empty `s`. False if the file ended before the end of the line.
   const Piece = 256
-  var buffer {.noinit.}: array[Piece, char]
+  var buffer {.noinit.}: array[Piece + 1, char]
   var n = 0
   var c = 0
   while true:
@@ -181,7 +181,10 @@ proc readLineOf*(f: CFile; s: var string): bool =
       n = 0
     buffer[n] = char(c)
     inc n
-  addBytes(s, cast[Text](addr buffer[0]), n)
+  if keepsEnd and c == ord('\n'):
+    buffer[n] = '\n'
+    inc n
+  if s.len == 0: s = textFrom(cast[Text](addr buffer[0]), n) else: addBytes(s, cast[Text](addr buffer[0]), n)
   result = c >= 0
 
 proc cExit(code: cint) {.importc: "exit", header: "<stdlib.h>".}

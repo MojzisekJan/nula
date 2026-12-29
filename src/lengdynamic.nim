@@ -93,7 +93,7 @@ proc strConst(d: var Dynamic; s: string): string =
   let known = d.interned.getOrDefault(s, -1)
   if known >= 0: return call("literal", $known)
   d.interned[s] = d.constants
-  result = constant(d, "bytes(" & escape(s, true) & "," & $s.len & ")")
+  result = constant(d, "keyText(" & escape(s, true) & "," & $s.len & ")")
 
 proc envRef(t: Tree; fn, idx: int): bool =
   var f = fn

@@ -371,6 +371,18 @@ static W finish(void) {
   return NIL;
 }
 static W literal(W i) { return constants[i]; }
+/* A string constant. It is the object of an equal name in the libraries, so
+ * that a search for the name compares only addresses. */
+static W keyText(const char *s,size_t n) {
+  W x=bytes(s,n);
+  Entry *e=slot(T(library),x);
+  if (e) return e->k;
+  for (size_t i=0;i<T(library)->size;i++) {
+    W lib=T(library)->map[i].v;
+    if (IS(lib,TABLE) && (e=slot(T(lib),x))) return e->k;
+  }
+  return x;
+}
 static W initLocals(W n,W *p) {
 #ifdef NULA_TRACE_FRAMES
   for (W i=0;i<n;i++) p[i]=4;

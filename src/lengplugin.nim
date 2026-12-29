@@ -51,6 +51,7 @@ static W literal(W index){return constants[index];}
 static W makeFn(W index,W n){return api->newClosure(unit,bodies[index],(int)n);}
 static W here(W unused,W line){return api->here(unit,line);}
 static W bytes(const char *s,size_t n){return api->newString(s,n);}
+static W keyText(const char *s,size_t n){return api->newString(s,n);}
 static W loadFloat(W bits){return api->newFloat(bits);}
 __attribute__((visibility("default")))
 const NativeCode *install_leng_v2(const NativeOps *ops,size_t size,W id){

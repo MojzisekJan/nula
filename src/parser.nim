@@ -95,6 +95,8 @@ proc lastOf(p: Parser; first: int32): int32 =
 
 proc kindOf(p: Parser; n: int32): NodeKind = p.t.nodes[int(n)].kind
 
+proc isConstant(p: Parser; n: int32): bool = kindOf(p, n) in {nNil, nTrue, nFalse, nNumber, nString}
+
 # ---- tokens ----
 
 proc checkToken(p: var Parser; kind: Tok) {.raises.} =
@@ -649,6 +651,11 @@ proc foldBinary(p: var Parser; op: Operator; a, b: int32): int32 =
   var r = vNil()
   if numberAt(p, a, x) and numberAt(p, b, y) and compute(op, x, y, r): literal(p, nNumber, r) else: 0'i32
 
+proc foldLogic(p: var Parser; kind: NodeKind; a, b: int32): int32 =
+  ## The second operand if the first one is a constant that never decides, else 0.
+  if not isConstant(p, a) or (kindOf(p, a) in {nNil, nFalse}) != (kind == nOr): return 0
+  result = if kindOf(p, b) in {nCall, nMethod, nVararg}: node(p, nParen, p.x.line, b) else: b   # it gives one value only
+
 proc foldUnary(p: var Parser; op: Operator; a: int32): int32 =
   var x = vNil()
   result = 0
@@ -687,7 +694,7 @@ proc subexpression(p: var Parser; limit: int): int32 {.raises.} =
     settle(p, result)
     let b = subexpression(p, right)
     settle(p, b)
-    let folded = if thisKind == nBinary: foldBinary(p, thisOp, result, b) else: 0'i32
+    let folded = if thisKind == nBinary: foldBinary(p, thisOp, result, b) else: foldLogic(p, thisKind, result, b)
     if folded != 0: result = folded
     else:
       let isComparison = thisKind == nBinary and thisOp >= oEq
@@ -851,8 +858,6 @@ proc attribute(p: var Parser): Attrib {.raises.} =
     elif text == "close": result = atClose
     else: fail(p.x, "unknown attribute '" & text & "'")
 
-proc isConstant(p: Parser; n: int32): bool = kindOf(p, n) in {nNil, nTrue, nFalse, nNumber, nString}
-
 proc localStatement(p: var Parser): int32 {.raises.} =
   var first = 0'i32
   var vars = 0
@@ -873,14 +878,7 @@ proc localStatement(p: var Parser): int32 {.raises.} =
   if acceptChar(p, '='): list = expressionList(p, count)
   let last = int(first) + vars - 1
   if count == vars and p.t.variables[last].attrib == atConst:
-    var e = lastOf(p, list)
-    # A literal condition with a known right hand side binds a
-    # compile-time constant without adding a closure slot.
-    while kindOf(p,e) in {nAnd,nOr}:
-      let term = p.t.nodes[int(e)]
-      let lhs = kindOf(p,term.a)
-      if not isConstant(p,term.a) or (lhs in {nNil,nFalse}) != (term.kind == nOr): break
-      e = term.b
+    let e = lastOf(p, list)
     if isConstant(p, e):
       p.t.variables[last].attrib = atConstant
       p.t.variables[last].constant = e

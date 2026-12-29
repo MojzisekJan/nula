@@ -20,6 +20,8 @@ const eventNames*: array[Event, string] =
   ["index", "newindex", "call", "len", "eq", "lt", "le", "concat", "unm", "bnot", "add", "sub", "mul", "mod", "pow",
    "div", "idiv", "band", "bor", "bxor", "shl", "shr", "close", "gc", "mode", "tostring", "name", "pairs", "metatable"]
 
+const statusNames*: array[Status, string] = ["suspended", "running", "normal", "dead"]
+
 proc newState*(g: Global; size: int): State =
   result = State(stack: newSeqOf[Value](size, vNil()), top: 0, frames: newSeqOf[Frame](4, default(Frame)), nf: 0,
     tbc: @[], err: vNil(), depth: 0, guards: 0, nest: 0, status: stSuspended, yielded: false, nyield: 0, failed: false,
@@ -39,7 +41,7 @@ proc collectCycles*(g: Global) =
 proc newMainState*(): State =
   GC_disableOrc()
   let g = Global(globals: newTable(), registry: newTable(), metas: newSeqOf[LuaTable](ord(high(Kind)) + 1, nil),
-    names: newSeqOfCap[StrObj](ord(high(Event)) + 1), kindNames: @[], main: nil, quiet: vNil(), mode: "incremental",
+    names: newSeqOfCap[StrObj](ord(high(Event)) + 1), kindNames: @[], statusNames: @[], main: nil, quiet: vNil(), mode: "incremental",
     random: [0'u64, 0'u64, 0'u64, 0'u64],
     final: @[], pending: @[], countdown: 2000, given: 2000, memoryLimit: SmallMemory, nextProbe: 0, probeSteps: 0, stepCredit: 0,
     needsMarks: false, isStopped: false,
@@ -47,6 +49,7 @@ proc newMainState*(): State =
     isClosing: false, pause: 200, stepMul: 100, stepSize: 13, minorMul: 20, majorMul: 100, warnings: wnOff)
   for e in low(Event) .. high(Event): g.names.add sharedText(vStr("__" & eventNames[e])).s
   for k in low(Kind) .. high(Kind): g.kindNames.add newStr(kindName(k))
+  for s in low(Status) .. high(Status): g.statusNames.add newStr(statusNames[s])
   result = newState(g, 256)
   result.status = stRunning
   g.main = result

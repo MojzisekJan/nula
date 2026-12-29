@@ -219,6 +219,7 @@ type
     names*: seq[StrObj] ## "__index" and so on, for each event
     main*: State
     kindNames*: seq[StrObj]     ## what `type` gives for each kind
+    statusNames*: seq[StrObj]   ## what `coroutine.status` gives for each status
     quiet*: Value       ## `pcall` for finalizers, it is not shown as a level
     final*: seq[LuaTable]       ## all tables that have a finalizer
     pending*: seq[LuaTable]     ## finalizers to run

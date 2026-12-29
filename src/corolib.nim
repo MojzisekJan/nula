@@ -5,8 +5,6 @@
 
 import value, tables, state, vm, args
 
-const statusNames: array[Status, string] = ["suspended", "running", "normal", "dead"]
-
 proc checkThread(L: State; base, n: int): State {.raises.} =
   if n < 1 or L.stack[base].kind != kThread: argTypeError(L, base, n, 1, "thread")
   result = L.stack[base].th
@@ -82,7 +80,7 @@ proc coYield(L: State; base, n: int): int {.nimcall, raises.} =
 
 proc coStatus(L: State; base, n: int): int {.nimcall, raises.} =
   let co = checkThread(L, base, n)
-  push(L, vStr(statusNames[co.status]))
+  push(L, vStr(L.g.statusNames[ord(co.status)]))
   result = 1
 
 proc coRunning(L: State; base, n: int): int {.nimcall, raises.} =

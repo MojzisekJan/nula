@@ -180,7 +180,8 @@ proc readFormat(L: State; f: CFile; base, n, arg: int): bool {.raises.} =
       result = c >= 0
     else:
       if count < 0 or count > int64(MaxText): failPlain(L, "not enough memory")
-      result = readBytes(f, s, int(count)) > 0
+      s = readBytes(f, int(count))
+      result = s.len > 0
     push(L, vStr(s))
     return
   let format = checkString(L, base, n, arg)

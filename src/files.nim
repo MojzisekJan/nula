@@ -103,21 +103,37 @@ proc hasFailed*(f: CFile): bool = cFerror(f) != cint(0)
 proc clearFailure*(f: CFile) =
   when not defined(lengi): cClearerr(f)
 
-proc readBytes*(f: CFile; s: var string; count: int): int =
-  ## Appends up to `count` bytes.
+proc readInto(f: CFile; p: Text; count: int): int {.inline.} = int(cFread(p, csize_t(1), csize_t(count), f))
+
+proc readBytes*(f: CFile; count: int; expected = 1 shl 16): string =
+  ## `count` bytes, or fewer at the end of the file. If there are more than a few, the first block has `expected` bytes.
   const Piece = 4096
   var buffer {.noinit.}: array[Piece, char]
-  result = 0
-  while result < count:
-    let wanted = min(count - result, Piece)
-    let n = int(cFread(addr buffer[0], csize_t(1), csize_t(wanted), f))
-    addBytes(s, cast[Text](addr buffer[0]), n)
-    result = result + n
+  let piece = cast[Text](addr buffer[0])
+  let first = readInto(f, piece, min(count, Piece))
+  if first < Piece or first == count: return textFrom(piece, first)
+  var room = min(count, max(expected, 2 * Piece))
+  result = newText(room)
+  addBytes(result, piece, first)
+  while result.len < count:
+    let len = result.len
+    var wanted = min(room - len, count - len)
+    var n = 0
+    if wanted > 0:
+      n = readInto(f, beginStore(result, len + wanted, len), wanted)
+      shrink(result, len + n)
+    else:                       # there may be nothing more
+      wanted = min(count - len, Piece)
+      n = readInto(f, piece, wanted)
+      if n > 0:
+        room = min(count, len + len div 2 + Piece)
+        var larger = newText(room)
+        addBytes(larger, readRawData(result), len)
+        addBytes(larger, piece, n)
+        result = larger
     if n < wanted: break
 
-proc readFile*(f: CFile): string =
-  result = ""
-  discard readBytes(f, result, high(int))
+proc readFile*(f: CFile): string = readBytes(f, high(int))
 
 proc cFseek(f: CFile; offset: int64; whence: cint): cint {.importc: "fseek", header: "<stdio.h>".}
 proc cFtell(f: CFile): int64 {.importc: "ftell", header: "<stdio.h>".}
@@ -149,7 +165,7 @@ when defined(posix) and not defined(lengi):
 
 proc readRemaining*(f: CFile): string =
   ## Use the size of a regular file as a hint for read("a"). The stream can still grow or shrink.
-  result = ""
+  var expected = 1 shl 16
   when defined(posix) and not defined(lengi):
     var st {.noinit.}: Stat
     if fstat(descriptor(f), st) == 0 and S_ISREG(st.st_mode) and int64(st.st_size) > 4096:
@@ -157,9 +173,9 @@ proc readRemaining*(f: CFile): string =
       if pos >= 0:
         # Limit the reservation for sparse files.
         let size = int(min(int64(st.st_size) - pos, 16'i64 shl 20))
-        if size > 4096 and hasMemory(size): result = newText(size)
+        if size > 4096 and hasMemory(size): expected = size
     clearErrno()  # A failed size hint is not a read error.
-  discard readBytes(f, result, high(int))
+  result = readBytes(f, high(int), expected)
 
 proc setBuffer*(f: CFile; mode: int; size: int64): bool =
   ## `mode`: 0 none, 1 full, 2 lines.

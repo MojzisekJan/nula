@@ -227,6 +227,7 @@ type
     memoryLimit*: int   ## the collector of cycles runs when so many bytes are in use
     nextProbe*: int     ## check the reserve again at this heap size
     probeSteps*: int    ## or after this many collector steps
+    stepCredit*: int    ## what collectgarbage("step") has added up since the last collection it did, in bytes
     needsMarks*: bool   ## there are finalizers or weak tables
     isStopped*: bool    ## by collectgarbage
     isBusy*: bool       ## finalizers run

@@ -278,6 +278,22 @@ proc setParameter(parameter: var int64; value: int64): int64 =
   result = parameter
   parameter = ((value div 4) and 255) * 4
 
+proc collectAll(L: State) {.raises.} =
+  L.g.stepCredit = 0
+  collectGarbage(L, true, true, runFinalizers)
+
+proc collectByStep(L: State; size: int64): bool {.raises.} =
+  ## A collection cannot stop in the middle. So a step only adds the memory that the original would have looked at, and the
+  ## one that reaches the memory in use does all the work. `size` is in KB, 0 for the usual step.
+  const
+    UsualStep = 8 shl 10
+    Reach = 100         ## bytes of the memory in use for each byte of the size
+  let g = L.g
+  if size < 0: return false
+  g.stepCredit = g.stepCredit + (if size == 0: UsualStep else: int(min(size, 1'i64 shl 32)) shl 10) * Reach
+  result = g.stepCredit >= usedMemory()
+  if result: collectAll(L)
+
 proc luaCollect(L: State; base, n: int): int {.nimcall, raises.} =
   ## Memory is freed as soon as it is not used. A collection is for cycles, weak tables and finalizers.
   let what = checkOption(L, base, n, 1, "collect", ["stop", "restart", "collect", "count", "step", "setpause",
@@ -294,9 +310,10 @@ proc luaCollect(L: State; base, n: int): int {.nimcall, raises.} =
   of 0, 1:
     g.isStopped = what == 0
     push(L, vInt(0))
-  of 2, 4:
-    collectGarbage(L, true, true, runFinalizers)
-    push(L, (if what == 4: vBool(true) else: vInt(0)))
+  of 2:
+    collectAll(L)
+    push(L, vInt(0))
+  of 4: push(L, vBool(collectByStep(L, x)))
   of 3: push(L, vFloat(float(scriptMemory()) / 1024.0))
   of 5: push(L, vInt(setParameter(g.pause, x)))
   of 6: push(L, vInt(setParameter(g.stepMul, x)))

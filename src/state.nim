@@ -41,7 +41,7 @@ proc newMainState*(): State =
   let g = Global(globals: newTable(), registry: newTable(), metas: newSeqOf[LuaTable](ord(high(Kind)) + 1, nil),
     names: newSeqOfCap[StrObj](ord(high(Event)) + 1), kindNames: @[], main: nil, quiet: vNil(), mode: "incremental",
     random: [0'u64, 0'u64, 0'u64, 0'u64],
-    final: @[], pending: @[], countdown: 2000, given: 2000, memoryLimit: SmallMemory, nextProbe: 0, probeSteps: 0,
+    final: @[], pending: @[], countdown: 2000, given: 2000, memoryLimit: SmallMemory, nextProbe: 0, probeSteps: 0, stepCredit: 0,
     needsMarks: false, isStopped: false,
     isBusy: false,
     isClosing: false, pause: 200, stepMul: 100, stepSize: 13, minorMul: 20, majorMul: 100, warnings: wnOff)

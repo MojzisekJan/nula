@@ -8,6 +8,8 @@ type Bounds = object
   known: bool
   lo, hi: int64
 
+const StackGuard = slurp("nativestack.h")
+
 type
   Shape = enum tyUnknown, tyVoid, tyInt, tyFloat, tyString, tyClosure
   Operand = object
@@ -39,6 +41,7 @@ type
     assigned, shared: seq[bool]
     tables: seq[TableInfo]
     typeCount, popTab: int
+    recursive: bool
     vectorOwner: seq[int]
     kinds: seq[Shape]
     bounds: seq[Bounds]
@@ -519,9 +522,12 @@ proc staticLeng(source, name: string; error: var string): string =
     var init = ""
     var cleanup = ""
     for i in 0 ..< count: storage(g, i, init, cleanup)
-    result = """(.nif27)
-(stmts
- (type :Buffer.0 . (array (c 8) 64))
+    var guard = ""
+    if g.recursive:
+      init = "  (call guardStack.0 program.0 " & escape(g.chunk, false) & ")\n" & init
+      guard = " (emit " & escape(StackGuard, false) & ")\n" &
+        " (proc :guardStack.0 (params (param :name.0 . (ptr (c 8))) (param :chunk.0 . (ptr (c 8)))) (i 32) (pragmas (importc \"guardStack\") (nodecl)) .)\n"
+    result = "(.nif27)\n(stmts\n" & guard & """ (type :Buffer.0 . (array (c 8) 64))
  (proc :printInt.0 (params (param :fmt.0 . (ptr (c 8))) (param :va.0 . (varargs))) (i 32)
   (pragmas (importc "printf") (header "<stdio.h>")) .)
  (proc :copyBits.0 (params (param :dst.0 . (ptr (f 64))) (param :src.0 . (ptr (i 64))) (param :len.0 . (u 64)))

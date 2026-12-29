@@ -272,6 +272,8 @@ required bounds and types are known at compile time.
   with a stable signature becomes a loop. Other recursion uses the native
   stack and has different limits. Recursive calls need a known result type
   or a homogeneous numeric signature whose inferred result is checked.
+  A program with such functions raises the limit of its stack to 120 MiB
+  and ends with a message when it reaches the end.
 - Top-level `print` with numbers, string values and arbitrary string literals.
 
 ## Specialized tables

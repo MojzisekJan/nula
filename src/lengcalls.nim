@@ -115,6 +115,7 @@ proc invoke(g: var Generator; t: Tree; id: int32; depth: int; discardResult: boo
     else: args.add " " & v.code
     arg = node(t, arg).next
   let index = specialize(g, t, n, source, env, kinds)
+  if not loop and not g.instances[index].done: g.recursive = true
   if loop:
     # Evaluate all arguments against the old parameters before rebinding.
     if index != g.active: reject(g, n, "tail call changes argument types")

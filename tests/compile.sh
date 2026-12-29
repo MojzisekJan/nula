@@ -161,6 +161,22 @@ for name in divide remainder step; do
   test "$(head -n 1 message | sed 's/^[^:]*: //')" = "$(sed 's/^[^:]*: //' log)"
 done
 
+cat > deep.lua <<'LUA'
+print("before")
+local function f(n) if n < 0 then return 0 end return f(n + 1) + f(n + 2) end
+print(f(1))
+LUA
+cat > sum.lua <<'LUA'
+local function f(n, d) if n < 1 then return 0 end return f(n - 1, d) + f(n - d, d) end
+print(f(150000, 150000))
+LUA
+./compiler compile --static-only --fast-build sum.lua
+test "$(./sum)" = 0
+./compiler compile --static-only deep.lua
+if ./deep > actual 2> log; then fail deep; else test $? = 1; fi
+test "$(cat actual)" = before
+grep -q 'deep.lua: stack overflow' log
+
 cat > edge.lua <<'LUA'
 #!/usr/bin/env lua
 local a, b = 0, 0

@@ -10,7 +10,7 @@
 import value, numbers, opcodes, syntax, parser, tables, lexer, bytes
 
 const
-  MaxRegisters = 250
+  MaxRegisters = 254      ## as in the original
   All = -1                ## as many results as there are
   NoJump = -1
   LongChain = 16          ## links of a chain of operators or suffixes that are done with nested calls
@@ -25,7 +25,6 @@ type
   Fn = object
     ## A function that is being generated.
     p: Proto
-    index: int            ## in Tree.functions
     free: int             ## first free register
     level: int            ## registers that belong to variables
     active: seq[int]      ## visible variables, the same as in the parser
@@ -38,6 +37,7 @@ type
     t: Tree
     error: string
     work: seq[int32]     ## operands that wait, each user takes only what it has added
+    line: int            ## where the expression or statement is that needs registers now
     depth: int           ## calls of `exprNext` inside each other
     ready: int32         ## the first operand whose value is in the next free register already, or 0
 
@@ -74,7 +74,7 @@ proc patchAll(f: var Fn; list: JumpList; target: int) =
 proc reserve(g: var Gen; f: var Fn; n: int) {.raises.} =
   f.free = f.free + n
   if f.free > MaxRegisters:
-    fail(g, g.t.functions[f.index].line, "function or expression needs too many registers")
+    fail(g, g.line, "function or expression needs too many registers")
   if f.free > f.p.maxStack: f.p.maxStack = f.free
 
 proc constantKey(v: Value): Value =
@@ -200,6 +200,7 @@ proc exprNext(g: var Gen; f: var Fn; n: int32): int {.raises, discardable.} =
     result = f.free
     reserve(g, f, 1)
     return
+  g.line = int(g.t.nodes[int(n)].at)
   let depth = g.depth
   g.depth = depth + 1
   if depth >= LongChain: startChain(g, f, n)
@@ -556,7 +557,10 @@ proc condJump(g: var Gen; f: var Fn; n: int32; wanted: bool; jumps: var JumpList
 
 proc exprMulti(g: var Gen; f: var Fn; n: int32; results: int) {.raises.} =
   ## The results of a call or of `...` go to the next free registers, which are not reserved.
-  if kind(g, n) == nVararg: emit(f, opVararg, f.free, 0, results + 1, int(g.t.nodes[int(n)].line))
+  if kind(g, n) == nVararg:
+    emit(f, opVararg, f.free, 0, results + 1, int(g.t.nodes[int(n)].line))
+    reserve(g, f, 1)                      # there must be one, even if it stays empty
+    dec f.free
   else: discard call(g, f, n, results)
 
 proc exprList(g: var Gen; f: var Fn; first: int32; wanted: int; line = 0): int {.raises, discardable.} =
@@ -881,6 +885,7 @@ proc goTo(g: var Gen; f: var Fn; e: SynNode) =
 
 proc statement(g: var Gen; f: var Fn; n: int32) {.raises.} =
   let e = g.t.nodes[int(n)]
+  g.line = int(e.line)
   case e.kind
   of nLocalStat: localStatement(g, f, e)
   of nLocalFunction: localFunction(g, f, e)
@@ -912,7 +917,7 @@ proc function(g: var Gen; index: int): Proto {.raises.} =
   let d = addr g.t.functions[index]
   result = Proto(code: @[], lines: @[], k: @[], protos: @[], upvals: @[], locVars: @[], numParams: d.numParams,
                  maxStack: 2, isVararg: d.isVararg, source: g.t.source, lineDefined: d.line, lastLine: d.lastLine)
-  var f = Fn(p: result, index: index, free: 0, level: 0, active: @[], debugIndex: @[], jumps: @[],
+  var f = Fn(p: result, free: 0, level: 0, active: @[], debugIndex: @[], jumps: @[],
              constants: newTable())
   reserve(g, f, d.numParams)
   for i in 0 ..< d.numParams: activate(g, f, d.firstParam + i, i)
@@ -938,7 +943,7 @@ proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
 
 proc compile*(src: sink string; source: string; error: var string): Proto {.raises.} =
   ## The prototype of a chunk. `error` gets the message before SyntaxError is raised.
-  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", work: @[], depth: 0, ready: 0)
+  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", work: @[], line: 1, depth: 0, ready: 0)
   if not hasMemory(g.t.nodes.len * 64):     # instructions, lines and constants
     error = "not enough memory"
     raise SyntaxError

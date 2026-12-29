@@ -617,9 +617,9 @@ proc call(g: var Gen; f: var Fn; n: int32; results: int): int {.raises.} =
     reserve(g, f, results)
     f.free = base
 
-proc flush(g: var Gen; f: var Fn; t, batch, count, line: int) {.raises.} =
-  if batch > MaxC: fail(g, line, "too many items in a constructor")
-  emit(f, opSetList, t, count, batch, line)
+proc flush(f: var Fn; t, batch, count, line: int) =
+  let wanted = if count == All: AllItems else: count
+  emit(f, opSetList, t, wanted or (batch shr 16 shl 8), batch and MaxC, line)
   f.free = t + 1
 
 proc fields(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
@@ -645,17 +645,17 @@ proc fields(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
       f.free = saved
     elif e.next == 0 and isMulti(g, e.a):
       exprMulti(g, f, e.a, All)
-      flush(g, f, t, batch, All, line)
+      flush(f, t, batch, All, line)
       waiting = 0
     else:
       exprNext(g, f, e.a)
       inc waiting
       if waiting == FieldsPerFlush:
-        flush(g, f, t, batch, waiting, int(g.t.nodes[int(e.a)].at))
+        flush(f, t, batch, waiting, int(g.t.nodes[int(e.a)].at))
         waiting = 0
         inc batch
     i = e.next
-  if waiting > 0: flush(g, f, t, batch, waiting, line)
+  if waiting > 0: flush(f, t, batch, waiting, line)
 
 proc table(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
   let e = g.t.nodes[int(n)]

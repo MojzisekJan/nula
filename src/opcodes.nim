@@ -53,7 +53,7 @@ type
     opTforPrep    ## the 4th value of a generic loop is closed at its end; pc += b
     opTforCall    ## R[a + 4] ... R[a + 3 + c] = R[a](R[a + 1], R[a + 2])
     opTforLoop    ## if R[a + 4] != nil: R[a + 2] = R[a + 4]; pc += b
-    opSetList     ## R[a][c * 50 + i] = R[a + i], 1 <= i <= b, b = -1: up to the top
+    opSetList     ## R[a][n * 50 + i] = R[a + i], 1 <= i <= b and 255, 255: up to the top. n: c and above it the rest of b
     opClosure     ## R[a] = closure of prototype b
     opVararg      ## R[a] ... R[a + c - 2] = extra arguments, c = 0: all
     opTbc         ## R[a] has to be closed at the end of its block
@@ -69,6 +69,7 @@ type
 const
   Temporary* = 256
   FieldsPerFlush* = 50
+  AllItems* = 255         ## in opSetList
   MaxC* = 65535
 
 proc ins*(op: Op; a, b, c: int): Ins =

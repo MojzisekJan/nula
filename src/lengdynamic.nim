@@ -1116,6 +1116,7 @@ proc dynamicLeng(source,name: string; error: var string; roots: seq[string]; com
       except:
         if u.kind == unitMain or why.len == 0:
           error = if d.reason.len == 0: why else: d.reason
+          if u.kind != unitMain: error = u.path & ": " & error
           return ""
         if u.kind == unitText:
           let prefix = chunkId(u.path)
@@ -1156,5 +1157,5 @@ proc dynamicLeng(source,name: string; error: var string; roots: seq[string]; com
   (ret (conv (i 32) 0)))))
 """
   except:
-    error = if d.reason.len > 0: d.reason else: "cannot read native dependency"
+    error = if d.reason.len > 0: d.reason else: "cannot compile"
     result = ""

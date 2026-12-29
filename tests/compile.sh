@@ -399,6 +399,21 @@ echo 'assert(missing == nil and not pcall(require, "not.present"))' > missing-mo
 ./compiler compile --fast-build missing-module.lua
 ./missing-module
 
+# So does a module that cannot be read, unless another directory has it.
+if test "$(id -u)" != 0; then
+  mkdir closed
+  echo 'return 1' > closed/secret.lua
+  chmod 000 closed/secret.lua
+  echo 'print((require("secret")))' > direct.lua
+  ./compiler compile --fast-build -I closed direct.lua
+  reject ./direct
+  grep -q "module 'secret' not found" log
+  rm direct
+  echo 'return "open"' > secret.lua
+  ./compiler compile --fast-build -I closed direct.lua
+  test "$(./direct)" = open
+fi
+
 # Invalid source must still fail before a program is installed.
 for code in 'local =' 'return return' 'break'; do
   echo "$code" > unsupported.lua

@@ -222,6 +222,14 @@ proc discoverText(t: Tree; initial: seq[int32]; arg: int32; units: var seq[Sourc
         if literalText(t,part.a,fragment,0): parts.add fragment
     if parts.len > 0: addText(units,parts)
 
+proc readable(path: string; source: var string): bool =
+  ## Get the text of a module. A file that cannot be read counts as missing, as in package.searchpath.
+  if not fileExists(path): return false
+  try:
+    source = readFile(path)
+    result = true
+  except: result = false
+
 proc discover(t: Tree; units: var seq[SourceUnit]; dirs: seq[string]) {.raises.} =
   let initial = initializers(t)
   let captured = capturesLoad(t)
@@ -257,14 +265,14 @@ proc discover(t: Tree; units: var seq[SourceUnit]; dirs: seq[string]) {.raises.}
     let rel = modulePath(key,kind == unitModule)
     if rel.len == 0: continue
     var path = ""
+    var src = ""
     for dir in dirs:
       let prefix = if dir.len == 0: "" else: dir & "/"
       let name = prefix & rel
       if kind == unitFile:
-        if rel.len >= 4 and substr(rel,rel.len-4) == ".lua" and fileExists(name): path = name
-      elif fileExists(name & ".lua"): path = name & ".lua"
-      elif fileExists(name & "/init.lua"): path = name & "/init.lua"
+        if rel.len >= 4 and substr(rel,rel.len-4) == ".lua" and readable(name,src): path = name
+      elif readable(name & ".lua",src): path = name & ".lua"
+      elif readable(name & "/init.lua",src): path = name & "/init.lua"
       if path.len > 0: break
     if path.len > 0:
-      let src = withoutFirstComment(readFile(path))
-      units.add SourceUnit(kind: kind, key: key, path: path, source: src)
+      units.add SourceUnit(kind: kind, key: key, path: path, source: withoutFirstComment(src))

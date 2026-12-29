@@ -215,15 +215,15 @@ proc expression(g: var Generator; t: Tree; id: int32; depth: int): Operand {.rai
     var b = scalar(tyUnknown, "")
     operands(g, t, n, depth + 1, a, b)
     if a.kind notin {tyInt, tyFloat} or b.kind notin {tyInt, tyFloat}: reject(g, n, "expected numeric operands")
-    if n.op == oDiv or a.kind == tyFloat or b.kind == tyFloat:
+    if n.op == oNeg and b.kind == tyFloat: result = scalar(tyFloat, "(neg (f 64) " & b.code & ")")
+    elif n.op == oDiv or a.kind == tyFloat or b.kind == tyFloat:
       let op = case n.op
         of oAdd: "add"
         of oSub: "sub"
-        of oMul, oNeg: "mul"
+        of oMul: "mul"
         of oDiv: "div"
         else: reject(g, n, "unsupported floating-point operator")
-      let left = if n.op == oNeg: "-1" else: a.code
-      result = scalar(tyFloat, "(" & op & " (f 64) (conv (f 64) " & left & ") (conv (f 64) " & b.code & "))")
+      result = scalar(tyFloat, "(" & op & " (f 64) (conv (f 64) " & a.code & ") (conv (f 64) " & b.code & "))")
     else: result = scalar(tyInt, integerOp(g, n, id, a.code, b.code))
   of nCall:
     if g.active < 0 and libraryCall(t, n, "remove"): result = popItem(g, t, id)

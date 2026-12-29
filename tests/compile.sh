@@ -140,6 +140,9 @@ x, x = 10, 20
 print(x)
 x, y, x = y, x, 7
 print(x, y)
+local zero = 0.0
+local nan = zero / zero
+print(nan, -nan, -(-nan), -zero, -(-zero), -1.5)
 LUA
 for name in specialize captures tail tables targets; do
   ./compiler compile "$name.lua"

@@ -12,6 +12,7 @@ import value, numbers, opcodes, syntax, parser, tables, lexer, bytes
 const
   MaxRegisters = 250
   All = -1                ## as many results as there are
+  LongChain = 16          ## links of a chain of operators or suffixes that are done with nested calls
 
 type
   Jump = object
@@ -32,6 +33,8 @@ type
     longTexts: LuaTable  ## equal long strings of a chunk are one object, the short ones are in `sharedText`
     t: Tree
     error: string
+    depth: int           ## calls of `exprNext` inside each other
+    ready: int32         ## the first operand whose value is in the next free register already, or 0
 
 # ---- instructions ----
 
@@ -139,11 +142,54 @@ proc endScope(g: Gen; f: var Fn; active: int; line: int; close = true) =
 proc exprTo(g: var Gen; f: var Fn; n: int32; t: int) {.raises.}
 proc call(g: var Gen; f: var Fn; n: int32; results: int): int {.raises.}
 proc condJump(g: var Gen; f: var Fn; n: int32; wanted: bool; jumps: var seq[int]) {.raises.}
+proc exprNext(g: var Gen; f: var Fn; n: int32): int {.raises, discardable.}
 proc table(g: var Gen; f: var Fn; n: int32; t: int) {.raises.}
 proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.}
 
+proc isArith(g: Gen; n: int32): bool = kind(g, n) == nBinary and g.t.nodes[int(n)].op <= oShr
+
+proc firstOperand(g: Gen; n: int32): int32 =
+  ## The operand that the code for `n` begins with, if it can have a long chain of links to the left. Else 0.
+  let e = g.t.nodes[int(n)]
+  result = 0
+  case e.kind
+  of nIndex, nCall, nMethod: result = e.a
+  of nBinary:
+    if e.op != oConcat: result = e.a
+    if isArith(g, n):
+      while isArith(g, result): result = g.t.nodes[int(result)].a
+  else: discard
+  if kind(g, result) notin {nIndex, nCall, nMethod, nBinary}: result = 0
+
+proc startChain(g: var Gen; f: var Fn; n: int32) {.raises.} =
+  ## Evaluates some inner parts of a long chain before `n`, the innermost first. Each one goes to the register where the
+  ## next one looks for its first operand, so the code is the same as with a nested call for each link.
+  var parts: seq[int32] = @[]
+  var part = firstOperand(g, n)
+  var links = 1
+  while part != 0:
+    if links mod LongChain == 0: parts.add part
+    part = firstOperand(g, part)
+    inc links
+  let base = f.free
+  while parts.len > 0:
+    let next = parts.pop()
+    g.depth = 0
+    exprNext(g, f, next)
+    f.free = base
+    g.ready = next
+  g.depth = 0
+
 proc exprNext(g: var Gen; f: var Fn; n: int32): int {.raises, discardable.} =
   ## The value goes to the next free register.
+  if n == g.ready:
+    g.ready = 0
+    result = f.free
+    reserve(g, f, 1)
+    return
+  let depth = g.depth
+  g.depth = depth + 1
+  if depth >= LongChain: startChain(g, f, n)
   if kind(g, n) in {nCall, nMethod}:
     result = call(g, f, n, 1)
     reserve(g, f, 1)
@@ -151,6 +197,7 @@ proc exprNext(g: var Gen; f: var Fn; n: int32): int {.raises, discardable.} =
     result = f.free
     exprTo(g, f, n, result)             # its operands can use the same register
     reserve(g, f, 1)
+  g.depth = depth
 
 proc operand(g: var Gen; f: var Fn; n: int32): int {.raises.} =
   ## The register of a variable, or a temporary one.
@@ -259,8 +306,6 @@ proc store(f: var Fn; p: Place; value, line: int) =
 
 proc arithOp(op: Operator): Op = Op(ord(opAdd) + ord(op))
 
-proc isArith(g: Gen; n: int32): bool = kind(g, n) == nBinary and g.t.nodes[int(n)].op <= oShr
-
 proc arithmetic(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
   ## A long sum is a deep tree to the left, so this goes down in a loop.
   var spine: seq[int32] = @[]
@@ -346,15 +391,19 @@ type Logic = object
 proc decide(g: var Gen; f: var Fn; n: int32; wanted: bool; t: int; jumps: var Logic) {.raises.} =
   ## Jumps with the value of `n` if it is true (or false, as wanted), else goes on behind this code.
   let e = g.t.nodes[int(n)]
-  if e.kind == nAnd or e.kind == nOr:
-    if wanted == (e.kind == nOr): decide(g, f, e.a, wanted, t, jumps)
-    else:
-      var skip: seq[int] = @[]
-      condJump(g, f, e.a, not wanted, skip)
-      decide(g, f, e.b, wanted, t, jumps)
-      patchAll(f, skip, here(f))
-      return
+  if e.kind == (if wanted: nOr else: nAnd):       # each operand alone can decide
+    var rest: seq[int32] = @[]
+    var first = n
+    while kind(g, first) == e.kind:
+      rest.add g.t.nodes[int(first)].b
+      first = g.t.nodes[int(first)].a
+    decide(g, f, first, wanted, t, jumps)
+    while rest.len > 0: decide(g, f, rest.pop(), wanted, t, jumps)
+  elif e.kind == nAnd or e.kind == nOr:
+    var skip: seq[int] = @[]
+    condJump(g, f, e.a, not wanted, skip)
     decide(g, f, e.b, wanted, t, jumps)
+    patchAll(f, skip, here(f))
   elif isLogic(g, n):
     if wanted: condJump(g, f, n, true, jumps.yes) else: condJump(g, f, n, false, jumps.no)
   else:
@@ -467,8 +516,13 @@ proc condJump(g: var Gen; f: var Fn; n: int32; wanted: bool; jumps: var seq[int]
     if wanted: jumps.add emit(f, opJmp, 0, 0, 0, int(e.at))
   of nAnd, nOr:
     if wanted == (e.kind == nOr):         # each operand alone can decide
-      condJump(g, f, e.a, wanted, jumps)
-      condJump(g, f, e.b, wanted, jumps)
+      var rest: seq[int32] = @[]
+      var first = n
+      while kind(g, first) == e.kind:
+        rest.add g.t.nodes[int(first)].b
+        first = g.t.nodes[int(first)].a
+      condJump(g, f, first, wanted, jumps)
+      while rest.len > 0: condJump(g, f, rest.pop(), wanted, jumps)
     else:
       var skip: seq[int] = @[]
       condJump(g, f, e.a, not wanted, skip)
@@ -867,7 +921,7 @@ proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
 
 proc compile*(src: sink string; source: string; error: var string): Proto {.raises.} =
   ## The prototype of a chunk. `error` gets the message before SyntaxError is raised.
-  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "")
+  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", depth: 0, ready: 0)
   if not hasMemory(g.t.nodes.len * 64):     # instructions, lines and constants
     error = "not enough memory"
     raise SyntaxError

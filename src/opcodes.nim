@@ -71,6 +71,7 @@ const
   FieldsPerFlush* = 50
   AllItems* = 255         ## in opSetList
   MaxC* = 65535
+  InstructionSet* = 2     ## in the header of binary chunks, grows when `Op` or the meaning of an operand changes
 
 proc ins*(op: Op; a, b, c: int): Ins =
   Ins(op: op, a: uint8(a), c: uint16(c), b: int32(b))

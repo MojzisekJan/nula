@@ -12,13 +12,15 @@ const
   Header = "\27Lua\x54\0\x19\x93\r\n\x1a\n\x04\x08\x08" &
     "\x78\x56\0\0\0\0\0\0" &                    # the integer 0x5678
     "\0\0\0\0\0\x28\x77\x40"                    # the float 370.5
-  Marker = "nimony-lua 1"
+  Marker = "nula " & $InstructionSet & " "
+  MaxNesting = 200        ## of functions, the parser does not allow more
 
 type
   Reader = object
     data: string
     at: int
     isBad: bool         ## the string ended too early
+    depth: int          ## of nested functions
 
 # ---- writing ----
 
@@ -135,9 +137,12 @@ proc readProto(r: var Reader; parent: string): Proto =
     let inStack = readNumber(r) != 0
     let idx = int(readNumber(r))
     result.upvals.add UpvalDesc(name: orUnknown(readText(r)), inStack: inStack, idx: idx)
+  inc r.depth
+  if r.depth > MaxNesting: r.isBad = true
   for i in 0 ..< readCount(r):
     if r.isBad: break
     result.protos.add readProto(r, result.source)
+  dec r.depth
   let lines = readCount(r)
   let variables = readCount(r)
   for i in 0 ..< lines: result.lines.add int32(readNumber(r))
@@ -149,7 +154,7 @@ proc readProto(r: var Reader; parent: string): Proto =
 
 proc undump*(data: string; name: string; error: var string): Proto =
   ## Nil and a message if the string is not complete or comes from elsewhere.
-  var r = Reader(data: data, at: 0, isBad: false)
+  var r = Reader(data: data, at: 0, isBad: false, depth: 0)
   let expected = Header
   var i = 0
   while i < expected.len and i < data.len and data[i] == expected[i]: inc i

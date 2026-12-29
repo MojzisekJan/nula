@@ -107,6 +107,15 @@ proc compiling =
     messageOf("f(\n1") == "c:2: ')' expected (to close '(' at line 1) near <eof>" and
     messageOf("x = }") == "c:1: unexpected symbol near '}'"
 
+proc nestedChunk(depth: int): string =
+  ## Empty functions inside each other, without names and lines.
+  const none = "\x80"
+  const function = none & none & none & none & "\x82" & none & none & none & none
+  result = substr(dump(compiled("return"), true), 0, 38)
+  for i in 1 .. depth: result.add function & "\x81"
+  result.add function & none & none & none
+  for i in 1 .. depth: result.add none & none
+
 proc dumping =
   let p = compiled("local a <close> = nil local t = {1.5, 'x', -3, [10] = true} return function(b) return a, b, t end")
   for strip in [false, true]:
@@ -124,6 +133,14 @@ proc dumping =
       error = ""
       check "cut", undump(substr(data, 0, i - 1), "cut", error) == nil and error.len > 0
     check "damaged", refused >= 40
+  var other = dump(p, false)
+  let digit = 31 + 1 + 5         # behind the header, the number of upvalues and "nula "
+  check "place of the version", substr(other, digit - 5, digit) == "nula " & $InstructionSet
+  other[digit] = '1'
+  var error = ""
+  check "other instructions", undump(other, "old", error) == nil and error == "old: bad binary format (made by another interpreter)"
+  # Functions inside functions, deeper than any source text can have them.
+  check "nesting", undump(nestedChunk(100), "deep", error) != nil and undump(nestedChunk(100_000), "deep", error) == nil
 
 # ---- numbers ----
 

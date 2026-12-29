@@ -116,7 +116,6 @@ proc currentLine*(L: State; frame: int): int =
 proc where*(L: State; frame: int): string =
   ## "file:line: " for a Lua function, else empty.
   if frame < 0 or L.frames[frame].kind != fkLua: return ""
-  if frame < 0: return ""
   let line = currentLine(L, frame)
   if line <= 0: return ""
   let p {.cursor.} = L.stack[int(L.frames[frame].fn)].cl.p
@@ -135,7 +134,6 @@ proc failNative*(L: State; msg: string) {.raises, noreturn.} =
 proc failPlain*(L: State; msg: string) {.raises, noreturn.} =
   ## Without a position.
   raiseValue(L, vStr(msg))
-
 
 proc checkMemory*(L: State; size: int) {.raises.} =
   ## Everything large asks for itself, everything small in `collectStep`.

@@ -3,7 +3,7 @@
 #include <ucontext.h>
 typedef struct Fiber {
   Obj h;
-  W body, count, *args, pc, error, closers, depth, line;
+  W body, count, *args, saved, pc, error, closers, depth, line;
   const char *path;
   unsigned registers;
   int locked, nesting, overflow;
@@ -52,6 +52,7 @@ static W pauseAt(W label,W count,W *locals) {
   if (!f || !f->direct) fail("yield outside coroutine");
   if (!f->args) f->args=checked(malloc((count+1)*sizeof(W)));
   f->pc=label;
+  f->saved=count;
 #ifdef NULA_TRACE_FRAMES
   f->line=sourceLine;
   f->path=sourcePath;
@@ -118,7 +119,7 @@ static W resume(W x,W n,W *a,int wrapped) {
     if (getcontext(&f->code)) fail("cannot create context");
     allocateStack(f);
     f->code.uc_link=NULL;
-    f->count=n;
+    f->count=f->saved=n;
     f->args=checked(calloc(n+1,sizeof(W)));
     if (n) memcpy(f->args,a,n*sizeof(W));
     makecontext(&f->code,entry,0);

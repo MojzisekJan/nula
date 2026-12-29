@@ -1,6 +1,7 @@
-/* A GC poll runs at a safe point in the outer chunk. Expressions have
- * finished there, so their untagged C temporaries need not be scanned. */
-static int suspended, gcStopped, gcPending, inFinalizer, generational;
+/* In the outer chunk a collection starts between statements. Expressions
+ * have finished there, so its locals are the only roots on the stack.
+ * Everywhere else each word of the native stacks may refer to an object. */
+static int gcStopped, gcPending, inFinalizer, generational;
 static W pausePercent=200, stepPercent=100;
 static Obj **gray;
 static size_t grayLen, grayCapacity;
@@ -12,6 +13,77 @@ static void mark(W x) {
     gray=checked(realloc(gray,grayCapacity*sizeof(Obj*)));
   }
   gray[grayLen++]=OBJ(x);
+}
+static uintptr_t mainStackTop;
+static size_t scanned;
+static int byAddress(const void *p,const void *q) {
+  uintptr_t a=*(const uintptr_t *)p, b=*(const uintptr_t *)q;
+  return (a>b)-(a<b);
+}
+/* The pages and the large objects must be in order for objectAt. */
+static int ordered;
+static void orderBlocks(void) {
+  if (ordered) return;
+  ordered=1;
+  if (sortedPages!=npages) qsort(pages,npages,sizeof *pages,byAddress);
+  sortedPages=npages;
+  if (nlarge) qsort(large,nlarge,sizeof *large,byAddress);
+  for (size_t i=0;i<nlarge;i++) largeHeader(large[i])->place=i;
+}
+/* The index of the last address in the list that is not above p, or -1. */
+static ptrdiff_t lastBelow(void *const *list,size_t count,uintptr_t p) {
+  size_t lo=0, hi=count;
+  while (lo<hi) {
+    size_t mid=(lo+hi)/2;
+    if ((uintptr_t)list[mid]<=p) lo=mid+1; else hi=mid;
+  }
+  return (ptrdiff_t)lo-1;
+}
+/* The object that contains the address, for example a byte of a string. */
+static Obj *objectAt(uintptr_t p) {
+  if (npages && p>=(uintptr_t)pages[0] && p<(uintptr_t)pages[npages-1]+PAGE) {
+    ptrdiff_t i=lastBelow((void *const *)pages,npages,p);
+    if (p-(uintptr_t)pages[i]<PAGE) {
+      size_t at=(p-(uintptr_t)pages[i])/16, word=at/64;
+      uint64_t bits=pages[i]->starts[word] & (UINT64_MAX>>(63-at%64));
+      while (!bits) {
+        if (!word) return NULL;
+        bits=pages[i]->starts[--word];
+      }
+      Obj *o=(Obj *)((char *)pages[i]+16*(word*64+63-__builtin_clzll(bits)));
+      return o->type==FREE ? NULL : o;
+    }
+  }
+  ptrdiff_t i=lastBelow((void *const *)large,nlarge,p);
+  return i>=0 && p-(uintptr_t)large[i]<large[i]->bytes ? large[i] : NULL;
+}
+static __attribute__((noinline)) void scanWords(const void *from,const void *to) {
+  orderBlocks();
+  const uintptr_t *p=(const uintptr_t *)(((uintptr_t)from+7)&~(uintptr_t)7);
+  const uintptr_t *end=(const uintptr_t *)((uintptr_t)to&~(uintptr_t)7);
+  if (p<end) scanned+=(end-p)*sizeof *p;
+  for (;p<end;p++) {
+    Obj *o=objectAt(*p);
+    if (o) mark(V(o));
+  }
+}
+static uintptr_t scanContext(const ucontext_t *context) {
+  scanWords(&context->uc_mcontext.gregs,&context->uc_mcontext.gregs+1);
+  return context->uc_mcontext.gregs[REG_RSP];
+}
+static const char *stackTop(const Fiber *f) {
+  return (const char *)f->code.uc_stack.ss_sp+f->code.uc_stack.ss_size;
+}
+/* The running stack, and the stacks of the threads that wait for it. */
+static __attribute__((noinline)) void scanStacks(void) {
+  uintptr_t low=(uintptr_t)__builtin_frame_address(0);
+  for (Fiber *f=current;f;f=f->parent) {
+    mark(V(f));
+    if (f->direct) continue;  /* it runs on the stack of its caller */
+    scanWords((void *)low,stackTop(f));
+    low=scanContext(&f->caller);
+  }
+  scanWords((void *)low,(void *)mainStackTop);
 }
 static int weakObject(W x) {
   return IS(x,TABLE) || IS(x,FN) || IS(x,FILEOBJ) || IS(x,THREAD);
@@ -52,11 +124,20 @@ static void drainGray(void) {
         break;
       }
       case ITER: mark(IT(x)->a); mark(IT(x)->b); mark(IT(x)->extra); break;
+      case SCRATCH: {
+        W *p=(W *)(OBJ(x)+1), *end=(W *)((char *)OBJ(x)+OBJ(x)->bytes);
+        while (p<end) mark(*p++);
+        break;
+      }
       case THREAD: {
         Fiber *f=PTR(Fiber,x);
         mark(f->error); mark(f->closers);
         if (!f->done || f->failed) mark(f->body);
-        if (!f->done && f->args) suspended=1;
+        if (f->done || !f->args) break;
+        /* The arguments of the first call, or the locals at a direct yield,
+         * where the control variables of loops are not tagged. */
+        scanWords(f->args,f->args+f->saved);
+        if (!f->direct && !f->running) scanWords((void *)scanContext(&f->code),stackTop(f));
         break;
       }
     }
@@ -122,11 +203,11 @@ static void tracePointerStrings(void) {
   }
 }
 static void sweep(int all) {
-  if (pointerStrings && !all && !suspended) tracePointerStrings();
+  if (pointerStrings && !all) tracePointerStrings();
   Obj **p=&heap;
   while (*p) {
     Obj *o=*p;
-    if (!all && (o->marked || suspended)) {
+    if (!all && o->marked) {
       o->marked=0;
       p=&o->next;
       continue;
@@ -184,34 +265,61 @@ static void finalize(int all) {
 /* The locals of the first activation of the main chunk. A second one,
  * started through the debug library, does not know the other roots. */
 static W *mainLocals;
-static W safeCollect(W count,W *locals) {
-  if (!gcPending || inFinalizer || locals!=mainLocals) return NIL;
-  gcPending=0;
-  suspended=weakKeys=weakValues=0;
+static void collectWith(W count,W *locals) {
+  gcPending=ordered=0;
+  weakKeys=weakValues=0;
+  scanned=0;
+  W kind=callKind, name=callName;
   mark(library); markExtra();
   mark(nextIterator); mark(indexIterator); mark(packN);
   mark(methods); mark(filemethods); mark(stringMeta); mark(fileMeta);
   mark(closeStack);
   for (W i=0;i<nconstants;i++) mark(constants[i]);
-  for (W i=0;i<count;i++) mark(locals[i]);
+  if (locals) for (W i=0;i<count;i++) mark(locals[i]);
+  else {
+    ucontext_t registers;
+    getcontext(&registers);
+    scanContext(&registers);
+    scanStacks();
+    for (W i=0;i<nr;i++) mark(results[i]);
+    mark(thrown); mark(tailTarget); mark(name);
+  }
   propagate();
-  if (!suspended) {
-    if (weakValues) clearWeak(2);
-    /* Sweep before invoking finalizers, since they may allocate and
-     * resurrect objects whose graphs must survive until the next poll. */
-    finalize(0);
+  if (weakValues) clearWeak(2);
+  /* Sweep before invoking finalizers, since they may allocate and
+   * resurrect objects whose graphs must survive until the next poll. */
+  finalize(0);
 #ifdef NULA_DYNAMIC_LOAD
-    trimCompiled();
+  trimCompiled();
 #endif
-  } else sweep(0);
+  callKind=kind;
+  callName=name;
   /* Avoid tracing a large persistent graph after each short-lived
    * allocation burst. Small heaps use a lower floor for better cache locality. */
-  limit=allocated*3+524288;
+  limit=allocated*3+scanned+524288;
+}
+static __attribute__((noinline)) W collectAnywhere(void) {
+  if ((gcPending || !gcStopped) && !inFinalizer && mainStackTop) collectWith(0,NULL);
+  return NIL;
+}
+static W pollHeap(void) {
+  if (__builtin_expect(allocated>=limit,0)) collectAnywhere();
+  return NIL;
+}
+static W safeCollect(W count,W *locals) {
+  if (!gcPending || inFinalizer) return NIL;
+  if (locals==mainLocals && !current) collectWith(count,locals);
+  else collectAnywhere();
   return NIL;
 }
 static W collect(W count,W *locals) {
   if (allocated>=limit && !gcStopped) gcPending=1;
   return safeCollect(count,locals);
+}
+/* A request of the program. The next poll starts the collection. */
+static void requestCollection(void) {
+  gcPending=1;
+  limit=0;
 }
 BUILTIN(collectgarbage) {
   if (inFinalizer) return one(NIL);
@@ -220,10 +328,10 @@ BUILTIN(collectgarbage) {
   if (!strcmp(op,"stop")) gcStopped=1;
   else if (!strcmp(op,"restart")) gcStopped=0;
   else if (!strcmp(op,"isrunning")) return one(BOOL(!gcStopped));
-  else if (!strcmp(op,"collect")) gcPending=1;
+  else if (!strcmp(op,"collect")) requestCollection();
   else if (!strcmp(op,"step")) {
     if (A(1)) needInteger("collectgarbage",2,n,a);
-    gcPending=1;
+    requestCollection();
     return one(YES);
   }
   else if (!strcmp(op,"setpause") || !strcmp(op,"setstepmul")) {
@@ -253,11 +361,9 @@ static W finish(void) {
   finalize(1);
   sweep(1);
   free(gray);
-  while (pages) {
-    Page *prev=pages->prev;
-    free(pages);
-    pages=prev;
-  }
+  for (size_t i=0;i<npages;i++) free(pages[i]);
+  free(pages);
+  free(large);
   free(constants);
 #ifdef NULA_DYNAMIC_LOAD
   closeCompiled();

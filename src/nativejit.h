@@ -28,9 +28,7 @@ static W pluginClosure(W id,Body body,int n) {
 }
 static void dropCompiled(W fn) { F(fn)->owner->refs--; }
 static void trimCompiled(void) {
-  /* After a complete sweep, retain at most 16 unreferenced units.
-   * Tracing a suspended native stack is conservative, so those cycles
-   * skip this step entirely. */
+  /* After a sweep, retain at most 16 unreferenced units. */
   unsigned idle=0;
   CompiledUnit **link=&compiledUnits;
   while (*link) {
@@ -174,7 +172,7 @@ static W compileUnit(W src,W name,W globals,size_t index,int stripped,int defer)
       code->info[i].lines=NULL;
     }
   }
-  if (!gcStopped && ++sinceCollect>=16) { gcPending=1; sinceCollect=0; }
+  if (!gcStopped && ++sinceCollect>=16) { requestCollection(); sinceCollect=0; }
   return freshFunction(p,globals,index);
 }
 static W compileText(W src,W name,W globals) {

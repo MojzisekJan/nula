@@ -410,6 +410,65 @@ cmp expected actual
 ./long > actual
 cmp expected actual
 
+# Collections inside a function, in a coroutine and beside a suspended one.
+cat > memory.lua <<'LUA'
+local function kilobytes()
+  for line in io.lines("/proc/self/status") do
+    local n = line:match("^VmRSS:%s*(%d+)")
+    if n then return tonumber(n) end
+  end
+end
+local function work(count)
+  local keep, n = {}, 0
+  for i = 1, count do
+    local t = {i, "text " .. i}
+    if i % 1000 == 0 then keep[#keep + 1] = t end
+    n = n + #t
+  end
+  for i, t in ipairs(keep) do assert(t[1] == i * 1000 and t[2] == "text " .. i * 1000) end
+  return n
+end
+print(work(1000000))
+local function tail(n) local t = {n} if n == 0 then return t[1] end return tail(n - 1) end
+print(tail(1000000))
+local function waiting(...)
+  local first, list = "first" .. select("#", ...), {...}
+  local n = 0
+  local function deep(k) local own = {k} if k > 0 then deep(k - 1) else coroutine.yield() end n = n + own[1] end
+  while true do deep(20) assert(first == "first2" and list[2] == "b" and n % 210 == 0) end
+end
+local direct = coroutine.wrap(function(...)
+  local s = "x" .. ...
+  for i = 1, 100 do coroutine.yield(s .. i) end
+end)
+local stackful = coroutine.wrap(waiting)
+stackful("a", "b")
+direct("y")
+for i = 1, 50 do
+  work(10000)
+  stackful()
+  assert(direct() == "xy" .. i + 1)
+end
+print(coroutine.wrap(function() return work(1000000) end)())
+local sorted = {}
+for i = 1, 20000 do sorted[i] = "k" .. (i * 7919) % 20011 end
+table.sort(sorted, function(a, b) local t = {a, b} return t[1] < t[2] end)
+for i = 2, #sorted do assert(sorted[i - 1] <= sorted[i]) end
+print((("a"):rep(50000):gsub("a", function(c) local t = {c .. "b"} for i = 1, 3 do t[i + 1] = {i} end return t[1] end)):sub(-4))
+local closed = 0
+local function finalizers()
+  for i = 1, 100 do setmetatable({}, {__gc = function() closed = closed + 1 end}) end
+  for i = 1, 3 do collectgarbage() end
+end
+finalizers()
+assert(closed > 50)
+assert(kilobytes() < 60000)
+LUA
+./compiler compile memory.lua
+"$ref" memory.lua > expected
+./memory > actual
+cmp expected actual
+
 # The main chunk calls itself and collects garbage there.
 cat > again.lua <<'LUA'
 if ... == "inner" then

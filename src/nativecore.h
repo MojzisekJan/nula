@@ -49,7 +49,7 @@ static void markExtra(void);
 static void releaseFile(W v);
 typedef W (*Body)(W, W, W *);
 enum { NIL = 0, NO = 2, YES = 6 };
-enum { INT, FLOAT, STR, TABLE, FN, CELL, FILEOBJ, THREAD, ITER, SCRATCH };
+enum { INT, FLOAT, STR, TABLE, FN, CELL, FILEOBJ, THREAD, ITER, SCRATCH, FREE };
 typedef struct Obj Obj;
 typedef struct { W k, v; size_t next; } Entry;
 struct Obj {
@@ -138,36 +138,70 @@ static size_t sizeClass(size_t size) {
   if (size<=256) return (size+15)/16;
   return 16+(32-__builtin_clz((unsigned)size-1))-8;
 }
-typedef struct Page {
-  struct Page *prev;
-  unsigned char data[];
-} Page;
-static Page *pages;
+/* A page starts at a multiple of its size. A bit for each 16 bytes tells
+ * where blocks start, so any address inside a block leads to its object. */
+typedef struct Page { uint64_t starts[PAGE/16/64]; } Page;
+/* Leave room for the header of malloc, so that pages can lie side by side. */
+enum { PAGE_END=PAGE-64 };
+static Page **pages;
+static size_t npages, pageCapacity, sortedPages;
 static size_t available;
 static Obj *bins[NCLASS+1];
+/* Large objects have their place in this list in front of them. */
+typedef struct { size_t place, unused; } LargeHeader;
+static Obj **large;
+static size_t nlarge, largeCapacity;
+static LargeHeader *largeHeader(Obj *o) { return (LargeHeader *)o-1; }
+static Obj *acquireLarge(size_t size) {
+  LargeHeader *h=checked(calloc(1,sizeof *h+size));
+  if (nlarge==largeCapacity) {
+    largeCapacity=largeCapacity ? largeCapacity*2 : 64;
+    large=checked(realloc(large,largeCapacity*sizeof *large));
+  }
+  h->place=nlarge;
+  return large[nlarge++]=(Obj *)(h+1);
+}
+static void addPage(void) {
+  if (npages==pageCapacity) {
+    pageCapacity=pageCapacity ? pageCapacity*2 : 64;
+    pages=checked(realloc(pages,pageCapacity*sizeof *pages));
+  }
+  void *page;
+  if (posix_memalign(&page,PAGE,PAGE_END)) checked(NULL);
+  memset(page,0,sizeof(Page));
+  pages[npages++]=page;
+  available=PAGE_END;
+}
 static Obj *acquire(size_t size) {
-  if (size>LARGE) return checked(calloc(1,size));
+  if (size>LARGE) return acquireLarge(size);
   size_t bin=sizeClass(size);
   Obj *p=bins[bin];
-  if (p) {
-    bins[bin]=p->next;
-    memset(p,0,size);
-    return p;
+  if (p) bins[bin]=p->next;
+  else {
+    static Page *page;
+    size_t unit=bin<=16 ? bin*16 : (size_t)1<<(bin-8);
+    if (available<unit+sizeof(Page)) {
+      addPage();
+      page=pages[npages-1];
+    }
+    available-=unit;
+    page->starts[available/1024]|=UINT64_C(1)<<(available/16%64);
+    p=(Obj *)((char *)page+available);
   }
-  size_t unit=bin<=16 ? bin*16 : (size_t)1<<(bin-8);
-  if (available<unit) {
-    Page *page=checked(calloc(1,sizeof(Page)+PAGE));
-    page->prev=pages;
-    pages=page;
-    available=PAGE;
-  }
-  available-=unit;
-  return (Obj *)(pages->data+available);
+  memset(p,0,size);
+  return p;
 }
 static void recycle(Obj *o) {
   size_t size=o->type==TABLE ? sizeof(Table) : o->bytes;
-  if (size>LARGE) { free(o); return; }
+  if (size>LARGE) {
+    size_t place=largeHeader(o)->place;
+    large[place]=large[--nlarge];
+    largeHeader(large[place])->place=place;
+    free(largeHeader(o));
+    return;
+  }
   size_t bin=sizeClass(size);
+  o->type=FREE;
   o->next=bins[bin];
   bins[bin]=o;
 }
@@ -766,6 +800,7 @@ static W tailCall(W fn,W count,W *args,W spread,W kind,W name) {
   callName=name;
   return TAIL_CALL;
 }
+static W pollHeap(void);
 static __attribute__((noinline)) W dispatchTail(void) {
   W value;
   do {
@@ -773,6 +808,7 @@ static __attribute__((noinline)) W dispatchTail(void) {
     W local[count<256 ? count+1 : 1];
     W *tmp=count<256 ? local : (W *)(OBJ(allocobj(SCRATCH,sizeof(Obj)+count*sizeof(W)))+1);
     if (count) memcpy(tmp,results,count*sizeof(W));
+    pollHeap();
     value=IS(fn,FN) ? enterBody(fn,count,tmp,1) : generalCall(fn,count,tmp,0,callKind,callName);
   } while (value==TAIL_CALL);
   return value;

@@ -503,6 +503,7 @@ static W runMain(int argc,NC8 **argv) {
   while (!stack && size>64*1024*1024) stack=malloc(size/=2);
   if (!stack || getcontext(&code)) {
     free(stack);
+    mainStackTop=(uintptr_t)__builtin_frame_address(0);
     return invoke(mainFn,argc-1,T(arguments)->array,0);
   }
   code.uc_stack.ss_sp=stack;
@@ -511,8 +512,10 @@ static W runMain(int argc,NC8 **argv) {
   makecontext(&code,enterMain,0);
   uintptr_t oldBottom=stackBottom;
   stackBottom=(uintptr_t)stack+131072;
+  mainStackTop=(uintptr_t)stack+size;
   if (swapcontext(&caller,&code)) fail("cannot enter native chunk");
   stackBottom=oldBottom;
+  mainStackTop=0;
   free(stack);
   return NIL;
 }

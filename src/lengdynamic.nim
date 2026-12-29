@@ -40,6 +40,7 @@ proc unsupported(d: var Dynamic; n: SynNode; what: string) {.raises, noreturn.} 
   d.reason = "line " & $n.line & ": " & what
   raise Failure
 
+proc isMain(d: Dynamic): bool = d.fn == 0 and d.unit == 0
 proc emitLine(d: var Dynamic; s: string) = d.code.add "  " & s & "\n"
 proc call(name: string; args = ""): string = "(call " & name & ".0 " & args & ")"
 proc temp(d: var Dynamic; code: string): string =
@@ -507,6 +508,7 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
     result = applied(d,t,id,op,a)
   of nFunction:
     steps(d)
+    if not isMain(d): emitLine(d,call("pollHeap"))
     let f = t.functions[int(n.a)]
     result = temp(d, call("makeFn", $(d.offset+int(n.a)) & " " & $f.upvalues.len))
     for j in 0 ..< f.upvalues.len:
@@ -515,6 +517,7 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
       emitLine(d, call("capture", result & " " & $j & " " & x))
   of nTable:
     steps(d)
+    if not isMain(d): emitLine(d,call("pollHeap"))
     if n.b == 0 and n.c == 0: result = temp(d,call("table"))
     else: result = temp(d,call("sizedTable",$n.b & " " & $n.c))
     var field = n.a
@@ -587,10 +590,12 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
     result = temp(d, call("rest", $t.functions[d.fn].numParams & " argc.0 argv.0"))
   else: unsupported(d, n, "unsupported expression " & $n.kind)
 
+# The places where a collection can start.
 proc poll(d: var Dynamic; line: int32) =
   steps(d)
   emitLine(d,call("loopHook",$line))
-  if d.fn == 0 and d.unit == 0: emitLine(d, call("collect", $d.frameSize & " " & addrAt(0)))
+  if isMain(d): emitLine(d, call("collect", $d.frameSize & " " & addrAt(0)))
+  else: emitLine(d,call("pollHeap"))
 
 proc isIntLiteral(t: Tree; id: int32): bool =
   let n = node(t,id)
@@ -600,7 +605,7 @@ proc finishBlock(d: var Dynamic; previous, level, firstLocal: int) =
   if d.closers.len > previous:
     emitLine(d,call("leaveScope","(add (i 64) base.0 " & $previous & ")"))
     d.closers.setLen(previous)
-  if d.tracing or (d.fn == 0 and d.unit == 0):
+  if d.tracing or isMain(d):
     for j in firstLocal ..< d.locals.len: assign(d,localSlot(d,d.locals[j]),if d.tracing: "4" else: "0")
     d.locals.setLen(firstLocal)
   d.live = level
@@ -698,7 +703,7 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
       for j in 0 ..< int(n.c):
         inc d.live
         let index = int(n.a)+j
-        if d.tracing or (d.fn == 0 and d.unit == 0): d.locals.add index
+        if d.tracing or isMain(d): d.locals.add index
         if t.variables[index].attrib == atClose:
           let name = strConst(d,t.variables[index].name)
           emitLine(d,call("here",$d.unit & " " & $n.line))
@@ -707,7 +712,7 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
     of nLocalFunction:
       inc d.live
       let i = int(n.a)
-      if d.tracing or (d.fn == 0 and d.unit == 0): d.locals.add i
+      if d.tracing or isMain(d): d.locals.add i
       bindLocal(d,t,i,"0")
       let fn = expr(d,t,n.b,0)
       if t.variables[i].captured: emitLine(d,call("setcell",localSlot(d,i) & " " & fn))
@@ -750,7 +755,8 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
     of nCallStat:
       if d.direct[d.fn]: suspend(d,t,n.a)
       else: discard expr(d,t,n.a,0)
-      if d.fn == 0 and d.unit == 0: emitLine(d,call("safeCollect",$d.frameSize & " " & addrAt(0)))
+      if isMain(d): emitLine(d,call("safeCollect",$d.frameSize & " " & addrAt(0)))
+      else: emitLine(d,call("pollHeap"))
     of nReturn:
       let value = node(t,n.a)
       # A direct call to a stable built-in cannot recurse through the
@@ -834,7 +840,7 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
       poll(d,n.line)
       emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
       finishBlock(d,saved,active,d.locals.len)
-      if d.fn == 0 and d.unit == 0:
+      if isMain(d):
         for j in 0 ..< 4+int(n.e): assign(d,slot(start+j),"0")
     of nForNum:
       let limit = node(t,n.b).next
@@ -897,7 +903,7 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
         d.live -= 4
         poll(d,n.line)
         emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
-      if d.tracing or (d.fn == 0 and d.unit == 0):
+      if d.tracing or isMain(d):
         for j in 0 ..< 4: assign(d,localSlot(d,int(n.a)+j),if d.tracing: "4" else: "0")
     else: unsupported(d,n,"unsupported statement " & $n.kind)
     id = n.next
@@ -998,8 +1004,7 @@ proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, dire
     bodies.add " (proc :body." & id & " (params (param :self.0 . (i 64)) (param :argc.0 . (i 64))" &
       " (param :argv.0 . (ptr (i 64)))) (i 64) (pragmas (exportc \"" & name & "\")) (stmts\n" &
       "  (var :slots.0 . " & frame & " .)\n  (var :base.0 . (i 64) (call scopeDepth.0))\n"
-    let isMain = i == 0 and d.unit == 0
-    if d.tracing or isMain: bodies.add "  " & call((if isMain: "initMain" else: "initLocals"),$d.frameSize & " " & addrAt(0)) & "\n"
+    if d.tracing or isMain(d): bodies.add "  " & call((if isMain(d): "initMain" else: "initLocals"),$d.frameSize & " " & addrAt(0)) & "\n"
     if d.direct[i]:
       bodies.add "  (var :pc.0 . (i 64) " & call("restoreAt",$d.frameSize & " " & addrAt(0)) & ")\n" & d.dispatch
     bodies.add d.code & "  (ret (call none.0))))\n"
@@ -1041,7 +1046,7 @@ proc mentionsEnv(src: string): bool =
 
 proc imports(api: var NativeApi): string =
   result = ""
-  for name in ["start","finish","none","table","badStep","scopeDepth"]: result.add decl(api,name,0)
+  for name in ["start","finish","none","table","badStep","scopeDepth","pollHeap"]: result.add decl(api,name,0)
   for name in ["hookSteps","getcell","cell","integer","asint","loopHook","truth","literal","resultAt","neg","lnot","length","bnot","positiveLimit","forNext","leaveScope","returnClosed"]:
     result.add decl(api,name,1)
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","eq","lt","le","ne","gt","ge",

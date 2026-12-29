@@ -101,8 +101,8 @@ the worker nor the loaded code runs a Lua interpreter.
   compiled code for the same source bytes and chunk name across different
   environments. Live closures retain the code they use, including functions
   returned by other loaded functions. After a full sweep the cache keeps
-  at most 16 unused compiled units. Stopping collection or retaining a
-  suspended coroutine can delay reclamation.
+  at most 16 unused compiled units. Stopping collection can delay
+  reclamation.
 - After four consecutive text loads without executing the generated code,
   the worker can check syntax immediately and defer compilation until a
   function is called, dumped or inspected. Syntax errors still surface in
@@ -168,11 +168,13 @@ compile the emitted IR with the matching C backend.
   of virtual address space, or 512 MiB for unoptimized or traced code.
   Allocation can fall back to smaller stacks. Only touched pages contribute
   to resident memory.
-- Small objects reuse size classes. Collection traces the outer chunk's
-  locals, closures and tables at safe points. It defers reclamation
-  while a reachable suspended coroutine may still hold references.
-  Allocation-heavy code inside a long function can therefore use much
-  more memory than the interpreter.
+- Small objects reuse size classes. A collection can start in a loop,
+  after a call statement and before a function creates a table or a
+  closure. Between the statements of the outer chunk the roots are its
+  locals. In a function, and for suspended coroutines, the collector
+  treats each word on the native stacks as a possible reference. So an
+  old value on a stack can keep an unused object, and its finalizer
+  waits for a later collection.
 - Debug information is generated when the compiler detects a need for
   it. Hook counts reflect native execution points. Local lifetimes,
   stack limits, tracebacks, error messages and finalization timing may
@@ -220,8 +222,8 @@ matched stdout. The others print timings, random values or recursion
 counts (`sort`, `math`, `cstack`). This check is separate from the
 interpreter's official suite.
 
-- `coroutine` failed a weak-reference check. Collection can be delayed
-  while other threads are suspended.
+- `coroutine` failed a weak-reference check. An old value on a native
+  stack can keep an object.
 - `db` failed a traceback check. `errors` and `files` failed checks for
   specific diagnostics.
 - `constructs`, `locals` and `gc` exceeded the 45-second limit used for

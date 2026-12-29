@@ -150,7 +150,8 @@ proc markThread(m: var Marker; th: State) =
   let top = min(th.top, th.stack.len)
   for i in 0 ..< top: mark(m, addr th.stack[i])
   shortenStack(th)
-  for i in top ..< th.stack.len: setNil(addr th.stack[i])       # places that no function uses any more
+  for i in top ..< th.stack.len:        # places that no function uses any more, most of them are nil already
+    if th.stack[i].kind != kNil: setNil(addr th.stack[i])
   mark(m, addr th.err)
   if th.hooks != nil: mark(m, addr th.hooks.fn)
 

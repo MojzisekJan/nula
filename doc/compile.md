@@ -191,17 +191,21 @@ can create temporary files and run shell commands.
 
 Both executables receive the same process name (`argv[0]` is `lua`) so
 the diagnostic prefix is comparable. The runner compares raw output.
-On Linux x86-64 with Lua 5.4.9 as reference, both modes linked all 70
+On Linux x86-64 with Lua 5.4.9 as reference, both modes linked all 73
 valid scripts in `tests/scripts` and rejected the invalid source fixture.
 
 | Mode | Independent scripts matching exactly | Feature tests matching exactly |
 | --- | ---: | ---: |
-| Default, no compiler needed at run time | 54/68 | 6/6 |
-| `--dynamic-load` | 68/68 | 6/6 |
+| Default, no compiler needed at run time | 54/71 | 6/6 |
+| `--dynamic-load` | 68/71 | 6/6 |
 
-In the default mode six scripts differed in exit status, four more in
+In the default mode seven scripts differed in exit status, six more in
 stdout and four more only in stderr. Programs that create arbitrary new
-source at run time need the compiler worker.
+source at run time need the compiler worker. With it three scripts
+differ. `collector_steps` and `removed_keys` check what one call of
+`collectgarbage` frees, but here it only requests a collection, and old
+values on a stack can keep objects. `string_arithmetic` reads `__add` from
+the metatable of strings, which has only `__index` in native programs.
 
 For a broader diagnostic, use a local copy of the official Lua 5.4.9
 tests. The runner compiles trusted files individually, preserves line

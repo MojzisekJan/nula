@@ -946,6 +946,8 @@ proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, dire
   d.offsets = newSeq[int](t.variables.len)
   d.buffers = privateBuffers(t)
   d.direct = newSeq[bool](t.functions.len)
+  let text = "source" & $d.offset
+  if d.saveBodies: support.add "static const char " & text & "[]=" & escape(source,true) & ";\n"
   for i in 0 ..< t.functions.len:
     let f = t.functions[i]
     let id = $(i+d.offset)
@@ -971,8 +973,10 @@ proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, dire
     else: d.metadata.add "0,NULL,NULL"
     if d.saveBodies:
       var entry = 0
-      let saved = savedFunction(t,i,source,entry)
-      d.metadata.add "," & escape(saved,true) & "," & $saved.len & "," & $entry
+      let saved = if i == 0: "" else: savedFunction(t,i,entry)
+      let first = if i == 0: 0 else: f.firstByte
+      let last = if i == 0: source.len else: f.endByte
+      d.metadata.add "," & escape(saved,true) & "," & $saved.len & "," & text & "+" & $first & "," & $(last-first) & "," & $entry
     d.metadata.add "},\n"
     d.used = d.frameSize
     d.live = f.numParams

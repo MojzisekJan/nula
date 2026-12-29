@@ -18,7 +18,8 @@ static W dumpFunction(W fn,int strip) {
   /* Generate the padding only on demand. Storing it for every function
    * would take quadratic space in a large source file. */
   size_t padding=body->line>0 ? body->line-1 : 0;
-  uint64_t sizes[]={S(name)->len,body->savedLen+padding};
+  uint64_t sizes[]={S(name)->len,padding+body->frontLen+body->textLen};
+  for (int i=1;i<body->entry;i++) sizes[1]+=4;
   unsigned char flags=(anonymous?1:0) | (body->entry<<1);
   Buffer buf={0};
   append(&buf,(const char*)dumpHeader,sizeof dumpHeader);
@@ -27,7 +28,9 @@ static W dumpFunction(W fn,int strip) {
   append(&buf,(const char*)sizes,sizeof sizes);
   appendStr(&buf,name);
   for (size_t i=0;i<padding;i++) append(&buf,"\n",1);
-  append(&buf,body->saved,body->savedLen);
+  append(&buf,body->front,body->frontLen);
+  append(&buf,body->text,body->textLen);
+  for (int i=1;i<body->entry;i++) append(&buf," end",4);
   return one(built(&buf));
 }
 static W badBinary(W name,const char *why) {

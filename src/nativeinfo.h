@@ -16,8 +16,11 @@ typedef struct {
   const LocalInfo *locals;
   const int *lines;
 #ifdef NULA_DYNAMIC_LOAD
-  const char *saved;
-  size_t savedLen;
+  /* Declarations in front, and the function in the source of the unit. */
+  const char *front;
+  size_t frontLen;
+  const char *text;
+  size_t textLen;
   int entry;
 #endif
 } FunctionInfo;

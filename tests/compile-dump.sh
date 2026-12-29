@@ -56,6 +56,15 @@ LUA
 ./read > got
 cmp expected got
 echo 'native dump tests passed'
+
+# The program contains its source once, not once for each function around a text.
+{
+  for i in 1 2 3 4 5 6 7 8; do echo 'return function()'; done
+  echo 'return "qqqqq"'
+  for i in 1 2 3 4 5 6 7 8; do echo 'end'; done
+} > nested.lua
+"$compiler" compile --emit-leng --dynamic-load nested.lua
+test "$(grep -o 'x71.5Cx71.5Cx71.5Cx71.5Cx71' nested.c.nif | wc -l)" = 2
 # Validate syntax before execution and keep returned functions alive
 # while the code cache discards older unreferenced compiled units.
 cat > lifetime.lua <<'LUA'

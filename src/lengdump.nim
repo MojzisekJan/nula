@@ -20,8 +20,8 @@ proc constantSource(t: Tree; id: int32): string =
   of nString: result = escape(t.literals[int(n.a)].s.s,true)
   else: result = "nil"
 
-proc savedFunction(t: Tree; index: int; src: string; entry: var int): string =
-  if index == 0: return src
+proc savedFunction(t: Tree; index: int; entry: var int): string =
+  ## The declarations that stand before the function in a dump.
   let f = t.functions[index]
   result = ""
   # Lua has a 200-local limit but a closure may have 255 upvalues.
@@ -52,5 +52,4 @@ proc savedFunction(t: Tree; index: int; src: string; entry: var int): string =
   if f.methodBody:
     result.add "self"
     if f.numParams > 1 or f.isVararg: result.add ','
-  result.add substr(src,f.firstByte,f.endByte-1)
-  for i in 1 ..< entry: result.add " end"
+  # dumpFunction adds the text of the function and an "end" for each wrapper.

@@ -152,7 +152,7 @@ typedef struct { size_t place, unused; } LargeHeader;
 static Obj **large;
 static size_t nlarge, largeCapacity;
 static LargeHeader *largeHeader(Obj *o) { return (LargeHeader *)o-1; }
-static Obj *acquireLarge(size_t size) {
+static __attribute__((noinline)) Obj *acquireLarge(size_t size) {
   LargeHeader *h=checked(calloc(1,sizeof *h+size));
   if (nlarge==largeCapacity) {
     largeCapacity=largeCapacity ? largeCapacity*2 : 64;
@@ -161,7 +161,7 @@ static Obj *acquireLarge(size_t size) {
   h->place=nlarge;
   return large[nlarge++]=(Obj *)(h+1);
 }
-static void addPage(void) {
+static __attribute__((noinline,cold)) void addPage(void) {
   if (npages==pageCapacity) {
     pageCapacity=pageCapacity ? pageCapacity*2 : 64;
     pages=checked(realloc(pages,pageCapacity*sizeof *pages));
@@ -807,7 +807,7 @@ static W tailCall(W fn,W count,W *args,W spread,W kind,W name) {
   callName=name;
   return TAIL_CALL;
 }
-static W pollHeap(void);
+FAST W pollHeap(void);
 static __attribute__((noinline)) W dispatchTail(void) {
   W value;
   do {

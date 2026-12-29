@@ -298,11 +298,11 @@ static void collectWith(W count,W *locals) {
    * allocation burst. Small heaps use a lower floor for better cache locality. */
   limit=allocated*3+scanned+524288;
 }
-static __attribute__((noinline)) W collectAnywhere(void) {
+static __attribute__((noinline,cold)) W collectAnywhere(void) {
   if ((gcPending || !gcStopped) && !inFinalizer && mainStackTop) collectWith(0,NULL);
   return NIL;
 }
-static W pollHeap(void) {
+FAST W pollHeap(void) {
   if (__builtin_expect(allocated>=limit,0)) collectAnywhere();
   return NIL;
 }

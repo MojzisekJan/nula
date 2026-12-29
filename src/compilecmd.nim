@@ -2,7 +2,8 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import std/[syncio, osproc, tempfiles, paths, dirs]
+import std/[syncio, tempfiles, paths, dirs]
+from std/osproc import startProcess, waitForExit, poParentStreams
 from std/os import findExe, splitFile, absolutePath, fileExists
 import files, chunks, lengout, oslib
 
@@ -31,13 +32,29 @@ proc tool(name, otherwise: string): string {.raises.} =
   let exe = findExe(path)
   result = if exe.len > 0: absolutePath(exe) else: ""
 
-proc run(exe, dir: string; args: openArray[string]): bool {.raises.} =
-  let child = startProcess(exe, workingDir = dir, args = args, options = {poParentStreams})
-  try: result = waitForExit(child) == 0
-  finally: close(child)
+proc run(exe, dir: string; args: openArray[string]): bool =
+  try:
+    let child = startProcess(exe, workingDir = dir, args = args, options = {poParentStreams})
+    try: result = waitForExit(child) == 0
+    finally: osproc.close(child)
+  except: result = false
 
-proc generate(input, output: string; emitLeng, staticOnly, fastBuild: bool; dir: string; roots: seq[string]; compiler: string): int {.raises.} =
-  let source = withoutFirstComment(readFile(input))
+proc readSource(name: string; source, error: var string): bool =
+  clearErrno()
+  let f = openFile(name, "r")
+  if f == nil:
+    error = "cannot open " & name & ": " & errorText(errno())
+    return false
+  clearErrno()
+  source = readFile(f)
+  let code = errno()
+  result = not hasFailed(f)
+  if not result: error = "cannot read " & name & ": " & errorText(code)
+  var h = FileHandle(f: f, kind: hkFile)
+  discard close(h)
+
+proc generate(input, text, output: string; emitLeng, staticOnly, fastBuild: bool; dir: string; roots: seq[string]; compiler: string): int {.raises.} =
+  let source = withoutFirstComment(text)
   var error = ""
   let ir = toLeng(source, input, error, staticOnly, roots, compiler)
   if ir.len == 0:
@@ -112,7 +129,12 @@ proc compileCommand*(args: seq[string]): int =
       compiler = tool("NULAC",splitFile(absolutePath(findExe(args[0]))).dir & "/nulac")
       if compiler.len == 0 or not fileExists(compiler):
         return fail("build nulac beside the CLI or set NULAC to its path")
-    let dir = createTempDir(".nula-", "", path(splitFile(absolutePath(output)).dir))
-    try: result = generate(input, output, emitLeng, staticOnly, fastBuild, $dir, roots, compiler)
+    var text = ""
+    var error = ""
+    if not readSource(input, text, error): return fail(error)
+    let place = splitFile(absolutePath(output)).dir
+    if not dirExists(path(place)): return fail("no directory " & place)
+    let dir = createTempDir(".nula-", "", path(place))
+    try: result = generate(input, text, output, emitLeng, staticOnly, fastBuild, $dir, roots, compiler)
     finally: removeDir(dir)
-  except: result = fail("cannot read " & input & " or build " & output)
+  except: result = fail("cannot write the files of the build beside " & output)

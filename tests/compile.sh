@@ -450,6 +450,9 @@ for code in 'print(load("return 1")())' 'local t={} local i=1 i=0 t[i]=true' \
 done
 reject ./compiler compile --general compile
 reject ./compiler compile missing.lua
+grep -q 'cannot open missing.lua: No such file' log
+reject ./compiler compile compile -o absent/program
+grep -q 'no directory .*absent' log
 reject ./compiler compile --emit-leng compile -o compile
 ln -s absent symlink
 reject ./compiler compile --emit-leng compile -o symlink

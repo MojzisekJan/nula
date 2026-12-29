@@ -54,7 +54,7 @@ proc allocItems(t: LuaTable; n: int) =
 
 proc newTable*(items = 0; fields = 0): LuaTable =
   result = LuaTable(e: Entries(items: nil, nodes: nil, numItems: 0'u32, numNodes: 0'u32, limit: 0'u32, lastFree: 0'u32,
-    mark: 0'i32, missing: {}, isFinal: false, hasRefs: false, hasCycles: false), meta: nil)
+    mark: 0'i32, missing: {}, isFinal: false, hasRefs: false, hasCycles: false), link: MetaRef(t: nil))
   if items > 0: allocItems(result, items)
   if fields > 0: allocNodes(result, fields)
 

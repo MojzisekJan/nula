@@ -282,7 +282,7 @@ proc setMeta*(L: State; v: Value; m: LuaTable) =
   ## The metatable of a table or userdata, for the other types the one that all their values share.
   let g = L.g
   if v.kind == kTable:
-    v.t.meta = m
+    v.t.link.t = m
     if m == nil: return
     v.t.e.hasCycles = true
     if not v.t.e.isFinal and not g.isClosing and hasEvent(L, m, noGc):
@@ -290,7 +290,7 @@ proc setMeta*(L: State; v: Value; m: LuaTable) =
       g.final.add v.t
       g.needsMarks = true
     elif hasEvent(L, m, noMode): g.needsMarks = true
-  elif v.kind == kUserdata: v.ud.meta = m
+  elif v.kind == kUserdata: v.ud.link.t = m
   else:
     let group = case v.kind
       of kFalse, kTrue: {kFalse, kTrue}

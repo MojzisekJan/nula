@@ -14,7 +14,7 @@ const
 # ---- handles ----
 
 proc newHandle(L: State): Userdata =
-  result = Userdata(file: FileHandle(f: nil, kind: hkClosed), meta: getStr(L.g.registry, FileMeta).t, mark: 0)
+  result = Userdata(file: FileHandle(f: nil, kind: hkClosed), link: MetaRef(t: getStr(L.g.registry, FileMeta).t), mark: 0)
 
 proc isFile(L: State; v: Value): bool =
   v.kind == kUserdata and v.ud.meta != nil and v.ud.meta == getStr(L.g.registry, FileMeta).t

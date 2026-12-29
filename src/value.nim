@@ -79,14 +79,18 @@ type
     hasCycles*: bool    ## there may be an entry other than numbers and strings, or there was a metatable, so the
                         ## collector has to look at the table
 
+  MetaRef* = object
+    ## The metatable of an object. It is freed like a value, because a chain of them can be very long.
+    t*: LuaTable
+
   LuaTable* = ref object
     e*: Entries
-    meta*: LuaTable
+    link*: MetaRef      ## see `meta`
 
   Userdata* = ref object
     ## A file.
     file*: FileHandle
-    meta*: LuaTable
+    link*: MetaRef
     mark*: int32
 
   UpvalDesc* = object
@@ -244,6 +248,9 @@ type
     of kUserdata: ud*: Userdata
     of kThread: th*: State
     of kCell: cell*: Cell
+
+template meta*(owner: LuaTable): untyped = owner.link.t
+template meta*(owner: Userdata): untyped = owner.link.t
 
 proc packed*(low, high: int): uint64 {.inline.} =
   (cast[uint64](low) and 0xFFFFFFFF'u64) or (cast[uint64](high) shl 32)
@@ -510,6 +517,17 @@ proc `=trace`*(e: var Entries; env: pointer) =
       let n = addr e.nodes[i]
       if n.val.kind > kStr: `=trace`(n.val, env)
       if n.kind > kkStr: traceKey(n[], env)
+
+proc `=wasMoved`*(m: var MetaRef) {.inline, nodestroy.} = m.t = nil
+
+proc `=destroy`*(m: MetaRef) {.inline, nodestroy.} =
+  if m.t != nil: dropRef(Value(kind: kTable, t: m.t))
+
+proc `=copy`*(d: var MetaRef; s: MetaRef) {.error.}
+proc `=dup`*(s: MetaRef): MetaRef {.error.}
+
+proc `=trace`*(m: var MetaRef; env: pointer) {.nodestroy.} =
+  if hasCycles(Value(kind: kTable, t: m.t)): `=trace`(m.t, env)
 
 # A list with a million nodes must not need a million nested destructor calls, so below a certain depth the values wait
 # here for the outermost call.

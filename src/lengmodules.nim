@@ -32,11 +32,12 @@ proc addText(units: var seq[SourceUnit]; key: string) =
     if units[i].kind == unitText and units[i].key == key: return
   units.add SourceUnit(kind: unitText, key: key, path: key, source: key)
 
-proc initExpr(t: Tree; variable: int32): int32 =
+proc initializers(t: Tree): seq[int32] =
+  ## The expression that gives each variable its first value, or 0.
+  result = newSeq[int32](t.variables.len)
   for i in 1 ..< t.nodes.len:
     let n = t.nodes[i]
-    if n.kind == nLocalStat and n.a == variable: return n.b
-  result = 0
+    if n.kind == nLocalStat: result[int(n.a)] = n.b
 
 proc literalText(t: Tree; id: int32; dest: var string; depth: int): bool =
   if depth > 64: return false
@@ -140,7 +141,7 @@ proc replaceLiteral(units: var seq[SourceUnit]; text, marker, value: string) =
       inc i
   addCandidate(units,expanded)
 
-proc templateText(t: Tree; id: int32; units: var seq[SourceUnit]) =
+proc templateText(t: Tree; initial: seq[int32]; id: int32; units: var seq[SourceUnit]) =
   var text = ""
   if repeatedText(t,id,text,0):
     addCandidate(units,text)
@@ -165,7 +166,7 @@ proc templateText(t: Tree; id: int32; units: var seq[SourceUnit]) =
     let iter = node(t,loop.b)
     if iter.kind != nCall or not (named(t,iter.a,"pairs") or named(t,iter.a,"ipairs")): return
     var list = node(t,iter.b)
-    if list.kind == nLocal: list = node(t,initExpr(t,list.a))
+    if list.kind == nLocal: list = node(t,initial[int(list.a)])
     if list.kind != nTable or list.b+list.c > 128: return
     var field = list.a
     while field != 0:
@@ -177,6 +178,12 @@ proc templateText(t: Tree; id: int32; units: var seq[SourceUnit]) =
 
 # A local alias (even one captured by a child function) can hide the
 # global load. Its name is only a hint to consider literal templates.
+proc capturesLoad(t: Tree): bool =
+  for f in t.functions:
+    for u in f.upvalues:
+      if u.name == "load": return true
+  result = false
+
 proc possibleLoad(t: Tree; fn: SynNode): bool =
   if fn.kind == nLocal: return t.variables[int(fn.a)].name == "load"
   if fn.kind == nUpval:
@@ -186,28 +193,27 @@ proc possibleLoad(t: Tree; fn: SynNode): bool =
          int(fn.a) < f.upvalues.len and f.upvalues[int(fn.a)].name == "load": return true
   result = false
 
-proc discoverText(t: Tree; arg: int32; units: var seq[SourceUnit]) =
+proc discoverText(t: Tree; initial: seq[int32]; arg: int32; units: var seq[SourceUnit]) =
   var key = ""
   let value = node(t,arg)
   if literalText(t,arg,key,0): addText(units,key)
-  elif value.kind in {nBinary,nCall,nMethod,nParen}: templateText(t,arg,units)
+  elif value.kind in {nBinary,nCall,nMethod,nParen}: templateText(t,initial,arg,units)
   elif value.kind == nLocal:
-    let initial = initExpr(t,value.a)
     var text = ""
-    if literalText(t,initial,text,0): addText(units,text)
+    if literalText(t,initial[int(value.a)],text,0): addText(units,text)
     for i in 1 ..< t.nodes.len:
       let loop = t.nodes[i]
       if loop.kind == nForIn and value.a == loop.a+5:
         let iter = node(t,loop.b)
         if iter.kind == nCall and node(t,iter.a).kind == nIndex and literalKey(t,node(t,iter.a).b,"ipairs"):
           let list = node(t,iter.b)
-          if list.kind == nLocal: literalList(t,initExpr(t,list.a),units,false)
+          if list.kind == nLocal: literalList(t,initial[int(list.a)],units,false)
           else: literalList(t,iter.b,units,false)
   elif value.kind == nFunction:
     let f = t.functions[int(value.a)]
     for j in 0 ..< f.upvalues.len:
       let up = f.upvalues[j]
-      if up.fromLocal: literalList(t,initExpr(t,up.source),units,true)
+      if up.fromLocal: literalList(t,initial[int(up.source)],units,true)
     var parts = ""
     for i in 1 ..< t.nodes.len:
       let part = t.nodes[i]
@@ -217,16 +223,19 @@ proc discoverText(t: Tree; arg: int32; units: var seq[SourceUnit]) =
     if parts.len > 0: addText(units,parts)
 
 proc discover(t: Tree; units: var seq[SourceUnit]; dirs: seq[string]) {.raises.} =
+  let initial = initializers(t)
+  let captured = capturesLoad(t)
   for i in 1 ..< t.nodes.len:
     let n = t.nodes[i]
     if n.kind != nCall or n.b == 0: continue
     var field = node(t,n.a)
     var argument = n.b
-    if node(t,argument).kind in {nBinary,nCall,nMethod,nParen} and possibleLoad(t,field):
-      templateText(t,argument,units)
+    if node(t,argument).kind in {nBinary,nCall,nMethod,nParen} and
+        (field.kind != nUpval or captured) and possibleLoad(t,field):
+      templateText(t,initial,argument,units)
       continue
     if field.kind == nLocal:
-      field = node(t,initExpr(t,field.a))
+      field = node(t,initial[int(field.a)])
       if field.kind == nOr: field = node(t,field.b)
     if field.kind != nIndex or node(t,field.a).kind != nUpval: continue
     if literalKey(t,field.b,"pcall"):
@@ -234,7 +243,7 @@ proc discover(t: Tree; units: var seq[SourceUnit]; dirs: seq[string]) {.raises.}
       argument = field.next
       if argument == 0 or field.kind != nIndex or node(t,field.a).kind != nUpval: continue
     if literalKey(t,field.b,"load"):
-      discoverText(t,argument,units)
+      discoverText(t,initial,argument,units)
       continue
     var kind = unitModule
     if literalKey(t,field.b,"dofile") or literalKey(t,field.b,"loadfile"): kind = unitFile

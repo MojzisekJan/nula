@@ -85,8 +85,11 @@ proc loadText(L: State; base, n: int): int {.nimcall, raises.} =
   L.stack[base + 2] = vStr("t")
   result = bound(L, base, 0).nat.fn(L, base, max(n, 3))
 
+var openCount = 0       ## interpreters that are not closed
+
 proc newLua*(access = accessNone): Lua =
   let L = newMainState()
+  inc openCount
   openBase(L)
   if access == accessAll: openPackage(L)
   openCoroutine(L)
@@ -107,7 +110,8 @@ proc newLua*(access = accessNone): Lua =
   result = Lua(state: L, error: "")
 
 proc close*(lua: var Lua) =
-  ## Runs the finalizers that are left and frees the interpreter. Values of it must not be used any more.
+  ## Runs the finalizers that are left and frees the interpreter. Values of it must not be used any more. After the last
+  ## one Nimony looks for cycles by itself again.
   let L = lua.state
   if L == nil: return
   try: closeState(L)
@@ -115,6 +119,8 @@ proc close*(lua: var Lua) =
   L.g.main = nil        # the two refer to each other
   lua.state = nil
   GC_fullCollect()
+  dec openCount
+  if openCount == 0: GC_enableOrc()
 
 proc `[]`*(lua: Lua; name: string): Value = getStr(lua.state.g.globals, name)
   ## A global variable.

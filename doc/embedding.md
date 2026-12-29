@@ -95,4 +95,5 @@ forever and use all the memory. Run scripts that you do not trust in a process w
 
 While an interpreter exists, Nimony does not look for cycles by itself. Lua starts the search when the memory in use has doubled,
 from 8 MB on. This also covers the objects of the program. A program that makes many cycles without running Lua can call
-`GC_fullCollect()`.
+`GC_fullCollect()`. When the last interpreter is closed, Nimony looks for cycles by itself again. This also holds for a program that
+had turned that off with `GC_disableOrc()`, which then has to do it again.

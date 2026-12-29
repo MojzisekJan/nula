@@ -107,6 +107,26 @@ proc mainThread =
   ## `close` also frees everything if a script holds the main thread. Shows up as a leak in lengi.
   check "main thread", runs("X = coroutine.running() Y = { X } Y[2] = Y")
 
+type Knot = ref object
+  other: Knot
+  data: array[16, int]
+
+proc makeCycles =
+  for i in 0 ..< 100_000:
+    let a = Knot(other: nil)
+    let b = Knot(other: a)
+    a.other = b
+
+proc cyclesOfTheProgram =
+  let before = getOccupiedMem()
+  block:
+    var a = newLua()
+    var b = newLua()
+    a.close()
+    b.close()
+  makeCycles()
+  check "cycles are freed after the last close", getOccupiedMem() < before + (4 shl 20)
+
 errors()
 access()
 mainThread()
@@ -114,5 +134,6 @@ nested()
 several()
 values()
 finalizers()
+cyclesOfTheProgram()
 echo (if failures == 0: "module: all right" else: "module: " & $failures & " failed")
 quit(if failures == 0: 0 else: 1)

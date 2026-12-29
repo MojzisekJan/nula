@@ -186,8 +186,8 @@ static void runHook(W callback,const char *event,W line,HookEvent *frame) {
   const char *path=sourcePath;
   W savedLine=sourceLine, target=tailTarget, kind=callKind, name=callName;
   int lock=nonYieldable;
-  Trap guard={.outer=trap,.trace=traceTop};
-  trap=&guard;
+  Trap guard;
+  enterTrap(&guard,trap,traceTop,0);
   activeEvent=frame;
   nonYieldable++;
   int failed;

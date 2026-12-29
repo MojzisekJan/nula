@@ -95,8 +95,8 @@ static W deferClose(W value,W name) {
 static W closeOne(W value,W error,W handler) {
   int locked=nonYieldable, nesting=nativeDepth, overflow=overflowed;
   unsigned base=registerBase;
-  Trap frame={.outer=trap,.trace=traceTop};
-  trap=&frame;
+  Trap frame;
+  enterTrap(&frame,trap,traceTop,0);
   if (setjmp(frame.jump)) {
     trap=frame.outer;
     nonYieldable=locked;

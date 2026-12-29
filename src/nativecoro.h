@@ -73,8 +73,8 @@ static W restoreAt(W count,W *locals) {
   return label;
 }
 static void runDirect(Fiber *f,W n,W *a) {
-  Trap handler={.preserve=1};
-  trap=&handler;
+  Trap handler;
+  enterTrap(&handler,NULL,NULL,1);
   if (setjmp(handler.jump)) {
     f->failed=f->done=1;
     one(thrown);
@@ -86,8 +86,8 @@ static void runDirect(Fiber *f,W n,W *a) {
 }
 static void entry(void) {
   Fiber *f=current;
-  Trap handler={.preserve=1};
-  trap=&handler;
+  Trap handler;
+  enterTrap(&handler,NULL,NULL,1);
   if (setjmp(handler.jump)) {
     f->failed=1;
     one(thrown);

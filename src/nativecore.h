@@ -241,6 +241,13 @@ static W bytes(const char *s, size_t len) {
   return p;
 }
 static W text(const char *s) { return bytes(s,strlen(s)); }
+/* Without an initializer, which would also clear the large jump buffer. */
+FAST void enterTrap(Trap *t,Trap *outer,TraceFrame *trace,int preserve) {
+  t->outer=outer;
+  t->trace=trace;
+  t->preserve=preserve;
+  trap=t;
+}
 static _Noreturn void raiseval(W x) {
   thrown = x;
   if (trap) {
@@ -1262,8 +1269,8 @@ BUILTIN(assert) {
   return give(n,a,0);
 }
 static W errorHandler(W fn,W error) {
-  Trap frame={.outer=trap,.trace=traceTop};
-  trap=&frame;
+  Trap frame;
+  enterTrap(&frame,trap,traceTop,0);
   int locked=nonYieldable;
   unsigned base=registerBase;
   int depth=nativeDepth;
@@ -1293,12 +1300,12 @@ static W errorHandler(W fn,W error) {
   return result;
 }
 static W protectWithTrace(W n,W *a,int skip,int preserve) {
-  Trap frame={.outer=trap,.trace=traceTop,.preserve=preserve};
+  Trap frame;
   W depth=closeDepth,line=sourceLine;
   const char *path=sourcePath;
   int locked=nonYieldable, previousOverflow=overflowed, nesting=nativeDepth;
   unsigned base=registerBase;
-  trap=&frame;
+  enterTrap(&frame,trap,traceTop,preserve);
   if (setjmp(frame.jump)) {
     trap=frame.outer;
     nonYieldable=locked;

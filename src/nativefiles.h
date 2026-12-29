@@ -39,7 +39,7 @@ static W openfile(W name,const char *mode) {
 }
 BUILTIN(open) {
   const char *path=cstr(needText("io.open",1,n,a));
-  const char *mode=A(1)?cstr(a[1]):"r";
+  const char *mode=A(1)?cstr(needText("io.open",2,n,a)):"r";
   const char *rest=*mode ? mode+1 : mode;
   if (*rest=='+') rest++;
   if (!*mode || !strchr("rwa",*mode) || rest[strspn(rest,"b")])
@@ -49,7 +49,7 @@ BUILTIN(open) {
 }
 BUILTIN(popen) {
   const char *cmd=cstr(needText("io.popen",1,n,a));
-  const char *mode=A(1)?cstr(a[1]):"r";
+  const char *mode=A(1)?cstr(needText("io.popen",2,n,a)):"r";
   if (strcmp(mode,"r") && strcmp(mode,"w")) badarg("io.popen",2,"invalid mode");
   fflush(NULL);
   W f=stream(popen(cmd,mode),1);
@@ -110,37 +110,47 @@ static _Noreturn void fileOption(const char *fn,const char *mode) {
 }
 BUILTIN(seek) {
   FILE *fp=handle(A(0));
-  const char *s=A(1)?cstr(a[1]):"cur";
+  const char *s=A(1)?cstr(needText("seek",2,n,a)):"cur";
   int whence=!strcmp(s,"set")?SEEK_SET:!strcmp(s,"end")?SEEK_END:SEEK_CUR;
   if (whence==SEEK_CUR && strcmp(s,"cur")) fileOption("seek",s);
-  if (fseeko(fp,A(2)?asint(a[2]):0,whence)) return osFileResult(0,NULL);
+  if (fseeko(fp,A(2)?needInteger("seek",3,n,a):0,whence)) return osFileResult(0,NULL);
   return one(integer(ftello(fp)));
 }
 BUILTIN(setvbuf) {
   FILE *fp=handle(A(0));
-  const char *s=cstr(A(1));
+  const char *s=cstr(needText("setvbuf",2,n,a));
   int mode=!strcmp(s,"no")?_IONBF:!strcmp(s,"line")?_IOLBF:_IOFBF;
   if (mode==_IOFBF && strcmp(s,"full")) fileOption("setvbuf",s);
-  return osFileResult(setvbuf(fp,NULL,mode,A(2)?asint(a[2]):BUFSIZ)==0,NULL);
+  return osFileResult(setvbuf(fp,NULL,mode,A(2)?needInteger("setvbuf",3,n,a):BUFSIZ)==0,NULL);
+}
+static W readAll(FILE *fp) {
+  Buffer b={0};
+  char buf[8192];
+  size_t r;
+  while ((r=fread(buf,1,sizeof buf,fp))) append(&b,buf,r);
+  return built(&b);
 }
 /* Consume only a single numeral, leaving the following byte for read. */
 static W readNumber(FILE *fp) {
   char buf[201];
   size_t len=0;
-  int c,hex=0;
+  int c,hex=0,digits=0;
   do c=getc(fp); while (isspace(c));
 #define TAKE() do { if (len>=sizeof(buf)-1) { ungetc(c,fp); return NIL; } buf[len++]=c; c=getc(fp); } while (0)
   if (c=='+' || c=='-') TAKE();
   if (c=='0') {
     TAKE();
     if (c=='x'||c=='X') { hex=1; TAKE(); }
+    else digits=1;
   }
-  while (hex?isxdigit(c):isdigit(c)) TAKE();
+#define DIGITS() while (hex?isxdigit(c):isdigit(c)) { digits=1; TAKE(); }
+  DIGITS()
   if (c=='.') {
     TAKE();
-    while (hex?isxdigit(c):isdigit(c)) TAKE();
+    DIGITS()
   }
-  if (tolower(c)==(hex?'p':'e')) {
+#undef DIGITS
+  if (digits && tolower(c)==(hex?'p':'e')) {
     TAKE();
     if (c=='+' || c=='-') TAKE();
     while (isdigit(c)) TAKE();
@@ -149,9 +159,11 @@ static W readNumber(FILE *fp) {
   if (c!=EOF) ungetc(c,fp);
   return len ? parseNumber(bytes(buf,len)) : NIL;
 }
-static W readpart(FILE *fp,W format) {
+/* Read what the argument with this number asks for. */
+static W readpart(FILE *fp,int index,W n,W *a) {
+  W format=A(index-1);
   if (tag(format)==INT || tag(format)==FLOAT) {
-    W size=asint(format);
+    W size=needInteger("read",index,n,a);
     if (size<0 || size>INT_MAX) failAt("invalid read size");
     if (!size) {
       int c=getc(fp);
@@ -164,17 +176,11 @@ static W readpart(FILE *fp,W format) {
     S(v)->data[S(v)->len]=0;
     return S(v)->len ? v : NIL;
   }
-  const char *s=format ? cstr(format) : "l";
+  const char *s=n ? cstr(needText("read",index,n,a)) : "l";
   if (*s=='*') s++;
   if (*s=='n') return readNumber(fp);
-  if (*s=='a') {
-    Buffer b={0};
-    char buf[8192];
-    size_t r;
-    while ((r=fread(buf,1,sizeof buf,fp))) append(&b,buf,r);
-    return built(&b);
-  }
-  if (*s!='l' && *s!='L') failAt("invalid read format");
+  if (*s=='a') return readAll(fp);
+  if (*s!='l' && *s!='L') badarg("read",index,"invalid format");
   char *line=NULL;
   size_t cap=0;
   ssize_t len=getline(&line,&cap,fp);
@@ -183,13 +189,13 @@ static W readpart(FILE *fp,W format) {
   free(line);
   return v;
 }
-static W readFileParts(W f,W count,W *formats) {
+static W readFileParts(W f,W count,W *formats,int first) {
   FILE *fp=handle(f);
   clearerr(fp);
   if (count>MAXVALUES) failAt("too many results");
   W i=0;
   do {
-    W v=readpart(fp,count?formats[i]:NIL);
+    W v=readpart(fp,first+i,count?count+first-1:0,formats-(first-1));
     if (ferror(fp)) return osFileResult(0,NULL);
     results[i++]=v;
     if (!v) break;
@@ -197,12 +203,12 @@ static W readFileParts(W f,W count,W *formats) {
   nr=i;
   return results[0];
 }
-BUILTIN(read) { if (!n) failAt("FILE* expected"); return readFileParts(a[0],n-1,a+1); }
-BUILTIN(ioread) { return readFileParts(inputFile(),n,a); }
+BUILTIN(read) { if (!n) failAt("FILE* expected"); return readFileParts(a[0],n-1,a+1,2); }
+BUILTIN(ioread) { return readFileParts(inputFile(),n,a,1); }
 BUILTIN(lineIter) {
   W f=env(self,0);
   if (!B(f)->file) failAt("file is already closed");
-  W value=readFileParts(f,F(self)->n-2,F(self)->env+2);
+  W value=readFileParts(f,F(self)->n-2,F(self)->env+2,1);
   if (value) return value;
   if (nr>1) raiseval(resultAt(1));
   if (env(self,1)) d_close(0,1,&f);

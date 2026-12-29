@@ -88,7 +88,7 @@ static int writeInput(const char *file,W value) {
 static W compilerError(const char *file,const char *fallback) {
   FILE *fp=fopen(file,"rb");
   if (!fp) return text(fallback);
-  W err=readpart(fp,text("a"));
+  W err=readAll(fp);
   fclose(fp);
   return IS(err,STR) && S(err)->len ? err : text(fallback);
 }

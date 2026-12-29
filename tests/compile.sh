@@ -493,6 +493,23 @@ LUA
 ./plain > actual
 cmp expected actual
 
+# Numbers in files.
+cat > numerals.lua <<'LUA'
+local name = os.tmpname()
+for _, s in ipairs {"12 34", ".5 x", "e5 7", ".e5", "0x 1", "0xg", "0x.8p1z", "-", "- 5", "+7", "1e", "1e+", "1ex", "0x1p", "nan", "inf",
+    "00012", "0x", ("1"):rep(199) .. " a", ("1"):rep(200) .. " a", ("1"):rep(250) .. " a", "\n\t 5", "1..2", "1.5.2", "--1", "0e1 5", "ABC", "1_000", "5"} do
+  local f = assert(io.open(name, "w")) f:write(s) f:close()
+  f = assert(io.open(name))
+  print(s:sub(1, 20), f:read("n"), f:read("a"))
+  f:close()
+end
+os.remove(name)
+LUA
+./compiler compile --fast-build numerals.lua
+"$ref" numerals.lua > expected
+./numerals > actual
+cmp expected actual
+
 # The main chunk calls itself and collects garbage there.
 cat > again.lua <<'LUA'
 if ... == "inner" then

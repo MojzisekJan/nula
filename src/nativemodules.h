@@ -348,7 +348,7 @@ static W loadSourceFile(W path,W globals,const char *mode) {
     W reason=text(strerror(errno));
     return two(NIL,cat(text("cannot open "),cat(path,cat(text(": "),reason))));
   }
-  W input=readpart(fp,text("a"));
+  W input=readAll(fp);
   int bad=ferror(fp) ? errno : 0;
   if (path) fclose(fp);
   if (bad) return two(NIL,cat(text("cannot read "),cat(path?path:text("stdin"),cat(text(": "),text(strerror(bad))))));

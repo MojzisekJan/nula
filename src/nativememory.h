@@ -273,7 +273,7 @@ static void collectWith(W count,W *locals) {
   mark(library); markExtra();
   mark(nextIterator); mark(indexIterator); mark(packN);
   mark(methods); mark(filemethods); mark(stringMeta); mark(fileMeta);
-  mark(closeStack);
+  mark(closeStack); mark(callName);
   for (W i=0;i<nconstants;i++) mark(constants[i]);
   if (locals) for (W i=0;i<count;i++) mark(locals[i]);
   else {
@@ -282,7 +282,7 @@ static void collectWith(W count,W *locals) {
     scanContext(&registers);
     scanStacks();
     for (W i=0;i<nr;i++) mark(results[i]);
-    mark(thrown); mark(tailTarget); mark(name);
+    mark(thrown); mark(tailTarget);
   }
   propagate();
   if (weakValues) clearWeak(2);

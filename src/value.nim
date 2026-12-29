@@ -208,6 +208,8 @@ type
     oldPc*: int         ## the instruction of the last line event
     transferFrame*, transferFirst*, transferCount*: int         ## arguments or results that a hook can look at
 
+  HookEvent* = enum heCall, heTailCall, heReturn, heLine, heCount
+
   Warnings* = enum wnOff, wnOn, wnContinued
 
   Global* {.acyclic.} = ref object
@@ -220,6 +222,7 @@ type
     main*: State
     kindNames*: seq[StrObj]     ## what `type` gives for each kind
     statusNames*: seq[StrObj]   ## what `coroutine.status` gives for each status
+    hookNames*: seq[StrObj]     ## what a hook gets for each event
     quiet*: Value       ## `pcall` for finalizers, it is not shown as a level
     final*: seq[LuaTable]       ## all tables that have a finalizer
     pending*: seq[LuaTable]     ## finalizers to run

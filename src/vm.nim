@@ -364,16 +364,16 @@ proc freePlace(L: State): int =
   result = L.top
   if L.nf > 0 and L.frames[L.nf - 1].kind == fkLua: result = max(result, metaPlace(L))
 
-proc callHook(L: State; event: string; line, first, count: int) {.raises.} =
+proc callHook(L: State; event: HookEvent; line, first, count: int) {.raises.} =
   ## `first` and `count` are the arguments or results that the event is about.
   if L.inHook or L.hooks == nil or L.hooks.fn.kind == kNil: return
-  if event == "call" and (L.hookMask and MaskCall) == 0: return
+  if event == heCall and (L.hookMask and MaskCall) == 0: return
   let frame = L.nf - 1
   let top = L.top
   let at = max(freePlace(L), first + count)
   ensureStack(L, at + 3)
   L.stack[at] = L.hooks.fn
-  L.stack[at + 1] = vStr(event)
+  L.stack[at + 1] = vStr(L.g.hookNames[ord(event)])
   L.stack[at + 2] = if line >= 0: vInt(line) else: vNil()
   L.top = at + 3
   L.inHook = true
@@ -391,7 +391,7 @@ proc callHook(L: State; event: string; line, first, count: int) {.raises.} =
   L.top = top
 
 proc returnHook(L: State; first, count: int) {.raises.} =
-  if (L.hookMask and MaskReturn) != 0: callHook(L, "return", -1, first, count)
+  if (L.hookMask and MaskReturn) != 0: callHook(L, heReturn, -1, first, count)
   if L.nf >= 2 and L.frames[L.nf - 2].kind == fkLua: L.hooks.oldPc = pcOf(L, addr L.frames[L.nf - 2]) - 1
 
 proc traceStep(L: State) {.raises, noinline.} =
@@ -406,18 +406,18 @@ proc traceStep(L: State) {.raises, noinline.} =
     L.frames[frame].flags.incl ffEntered
     L.hooks.oldPc = 0
     if (L.hookMask and MaskCall) != 0:
-      let event = if ffTail in L.frames[frame].flags: "tail call" else: "call"
+      let event = if ffTail in L.frames[frame].flags: heTailCall else: heCall
       callHook(L, event, -1, int(L.frames[frame].base), p.numParams)
   if (L.hookMask and MaskCount) != 0:
     dec L.hooks.count
     if L.hooks.count <= 0:
       L.hooks.count = L.hooks.base
-      callHook(L, "count", -1, 0, 0)
+      callHook(L, heCount, -1, 0, 0)
   if (L.hookMask and MaskLine) != 0:
     let old = if L.hooks.oldPc >= 0 and L.hooks.oldPc < p.code.len: L.hooks.oldPc else: 0
     if p.lines.len == 0:
-      if at <= old: callHook(L, "line", -1, 0, 0)
-    elif at <= old or p.lines[at] != p.lines[old]: callHook(L, "line", int(p.lines[at]), 0, 0)
+      if at <= old: callHook(L, heLine, -1, 0, 0)
+    elif at <= old or p.lines[at] != p.lines[old]: callHook(L, heLine, int(p.lines[at]), 0, 0)
     L.hooks.oldPc = at
 
 # ---- finalizers ----
@@ -603,7 +603,7 @@ proc callNative(L: State; nat: Native; fn, nargs, nres: int; link: Link) {.raise
   L.top = fn + 1 + nargs
   dec budget
   if budget <= 0: collectStep(L)
-  if L.hookMask != 0: callHook(L, "call", -1, fn + 1, nargs)
+  if L.hookMask != 0: callHook(L, heCall, -1, fn + 1, nargs)
   let n = nat.fn(L, fn + 1, nargs)
   if unlikely(isStopped): interrupt(L)
   if L.hookMask != 0: returnHook(L, L.top - n, n)
@@ -627,7 +627,7 @@ proc startPcall(L: State; nat: Native; fn, nargs, nres: int; link: Link): bool {
   inc L.guards
   if L.hookMask != 0:
     L.top = fn + 1 + nargs
-    callHook(L, "call", -1, fn + 1, nargs)
+    callHook(L, heCall, -1, fn + 1, nargs)
   if startCall(L, base, nargs - (base - fn), -1, lkPlain): return true
   dec L.guards
   L.stack[base - 1] = vBool(true)
@@ -644,7 +644,7 @@ proc startPairs(L: State; f: Value; fn, nres: int; link: Link): bool {.raises.} 
   L.stack[fn + 1] = f
   if L.hookMask != 0:
     L.top = fn + 3
-    callHook(L, "call", -1, fn + 2, 1)
+    callHook(L, heCall, -1, fn + 2, 1)
   if startCall(L, fn + 1, 1, 3, lkPlain): return true
   if L.hookMask != 0: returnHook(L, fn + 1, 3)
   dec L.nf
@@ -659,7 +659,7 @@ proc startDofile(L: State; fn, nargs, nres: int; link: Link): bool {.raises.} =
   pushFrame(L, fkPass, fn, fn + 1, nres, -1, link)
   if L.hookMask != 0:
     L.top = fn + 1 + nargs
-    callHook(L, "call", -1, fn + 1, nargs)
+    callHook(L, heCall, -1, fn + 1, nargs)
   var error = ""
   let f = loadFile(L, name, not hasName, vTable(L.g.globals), error)
   if f.kind == kNil: failPlain(L, error)

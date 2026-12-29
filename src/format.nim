@@ -40,15 +40,20 @@ proc checkSpec(L: State; spec: string; flags: set[char]; precision: bool) {.rais
 
 proc withLength(spec: string): string =
   ## For 64 bits: %5d becomes %5lld.
-  result = substr(spec, 0, spec.len - 2) & "ll" & substr(spec, spec.len - 1)
+  result = spec
+  let conversion = spec[spec.len - 1]
+  result[spec.len - 1] = 'l'
+  result.add 'l'
+  result.add conversion
 
 proc addQuoted(s: var string; text: string) =
   s.add '"'
+  let p = readRawData(text)
   var copied = 0                # the text before it is in `s`
   for i in 0 ..< text.len:
-    let c = text[i]
+    let c = p[i]
     if c >= ' ' and c != '"' and c != '\\' and c != '\127': continue
-    addBytes(s, at(readRawData(text), copied), i - copied)
+    addBytes(s, at(p, copied), i - copied)
     copied = i + 1
     if c == '"' or c == '\\' or c == '\n':
       s.add '\\'
@@ -59,7 +64,7 @@ proc addQuoted(s: var string; text: string) =
       if i + 1 < text.len and isDigit(text[i + 1]):
         for j in code.len ..< 3: s.add '0'
       s.add code
-  addBytes(s, at(readRawData(text), copied), text.len - copied)
+  addBytes(s, at(p, copied), text.len - copied)
   s.add '"'
 
 proc addNumber(s: var string; spec: string; v: Value) =

@@ -263,6 +263,192 @@ proc condition(g: var Generator; t: Tree; id: int32): string {.raises.} =
   let args = if n.op in {oGt, oGe}: b.code & " " & a.code else: a.code & " " & b.code
   result = "(" & op & " " & args & ")"
 
+proc localStat(g: var Generator; t: Tree; n: SynNode; top: bool) {.raises.} =
+  var arg = n.b
+  for j in 0 ..< int(n.c):
+    let v = n.a + int32(j)
+    if arg == 0 or t.variables[int(v)].attrib == atClose: reject(g, n, "expected an initialized ordinary local")
+    let rhs = node(t, arg)
+    if rhs.kind == nTable:
+      constructor(g, t, v, rhs, top, n.next)
+    else:
+      if not g.assigned[int(v)]: g.bounds[int(v)] = bounds(g, t, arg)
+      let value = expression(g, t, arg, 0)
+      g.kinds[int(v)] = value.kind
+      if value.kind == tyClosure:
+        if value.layout < 0 or t.variables[int(v)].captured:
+          reject(g, n, "closure must have a single local owner")
+        g.layouts[int(v)] = value.layout
+      if top and t.variables[int(v)].captured:
+        g.shared[int(v)] = true
+        g.globals.add " (gvar :" & local(v) & " . " & nativeType(value.kind, -1) & " .)\n"
+        line(g, "(asgn " & local(v) & " " & value.code & ")")
+      else: typed(g, local(v), value)
+    arg = rhs.next
+  if arg != 0: reject(g, n, "too many initializers")
+
+proc assignment(g: var Generator; t: Tree; n: SynNode) {.raises.} =
+  let firstTarget = node(t, n.a)
+  if firstTarget.kind == nIndex:
+    writeTable(g, t, firstTarget, n.b)
+  else:
+    # Evaluate every RHS before modifying any target, including swaps.
+    var arg = n.b
+    var item = n.a
+    var targets: seq[int32] = @[]
+    while item != 0:
+      let target = node(t, item)
+      targets.add item
+      if arg == 0: reject(g, n, "too few assignment values")
+      let slot = location(g, t, target)
+      let value = expression(g, t, arg, 0)
+      if slot.kind != value.kind: reject(g, n, "assignment changes type")
+      typed(g, "rhs." & $item, value)
+      arg = node(t, arg).next
+      item = target.next
+    if arg != 0: reject(g, n, "too many assignment values")
+    # As in the interpreter the last target is stored first.
+    while targets.len > 0:
+      item = targets.pop()
+      line(g, "(asgn " & location(g, t, node(t, item)).code & " rhs." & $item & ")")
+
+proc returnStat(g: var Generator; t: Tree; n: SynNode) {.raises.} =
+  if g.active < 0: reject(g, n, "use print at top level")
+  if n.a == 0:
+    setReturn(g, n, tyVoid)
+    line(g, "(ret .)")
+  else:
+    let returned = node(t, n.a)
+    if returned.next != 0: reject(g, n, "multiple return values")
+    if returned.kind == nFunction:
+      makeClosure(g, t, returned)
+    else:
+      let value = if returned.kind == nCall: invoke(g, t, n.a, 0, false, true)
+                  else: expression(g, t, n.a, 0)
+      if value.kind == tyClosure: reject(g, n, "forwarding a closure")
+      if value.kind != tyVoid:  # a direct tail call already emitted its jump
+        setReturn(g, n, value.kind)
+        line(g, "(ret " & value.code & ")")
+
+proc loop(g: var Generator; t: Tree; n: SynNode; id: int32) {.raises.} =
+  let again = "again." & $id
+  let done = endLabel(n.c)
+  line(g, "(lab :" & again & ")")
+  if n.kind == nWhile:
+    let test = condition(g, t, n.a)
+    line(g, "(if (elif (not " & test & ") (stmts (jmp " & done & "))))")
+    discard statements(g, t, n.b, false, guardedVector(g, t, n.a))
+  else:
+    discard statements(g, t, n.a, false)
+    let test = condition(g, t, n.b)
+    line(g, "(if (elif " & test & " (stmts (jmp " & done & "))))")
+  line(g, "(jmp " & again & ")")
+  line(g, "(lab :" & done & ")")
+
+proc forNum(g: var Generator; t: Tree; n: SynNode; id: int32) {.raises.} =
+  let limit = node(t, n.b).next
+  let incId = node(t, limit).next
+  let counter = local(n.a)
+  let bound = local(n.a + 1)
+  let step = local(n.a + 2)
+  let start = integer(g, t, n.b)
+  declare(g, counter, start)
+  let stop = integer(g, t, limit)
+  declare(g, bound, stop)
+  let delta = if incId == 0: "1" else: integer(g, t, incId)
+  declare(g, step, delta)
+  let lowBound = bounds(g, t, n.b)
+  let highBound = bounds(g, t, limit)
+  if lowBound.known and highBound.known and not g.assigned[int(n.a) + 3]:
+    let stride = bounds(g, t, incId)
+    if incId == 0 or (stride.known and stride.lo > 0):
+      # If the start exceeds the limit, the body cannot execute.
+      if lowBound.lo <= highBound.hi:
+        g.bounds[int(n.a) + 3] = Bounds(known: true, lo: lowBound.lo, hi: highBound.hi)
+    else:
+      g.bounds[int(n.a) + 3] = Bounds(known: true, lo: min(lowBound.lo, highBound.lo), hi: max(lowBound.hi, highBound.hi))
+  let done = endLabel(n.d)
+  line(g, "(if (elif (eq " & step & " 0) (stmts " & stop(g, n, "'for' step is zero") & ")))")
+  line(g, "(while (or (and (lt 0 " & step & ") (le " & counter & " " & bound & "))" &
+    " (and (lt " & step & " 0) (le " & bound & " " & counter & "))) (stmts")
+  g.kinds[int(n.a) + 3] = tyInt
+  declare(g, local(n.a + 3), counter)
+  # A direct 1..#v traversal proves reads of v[i] safe while v is stable.
+  let vector = traversal(g, t, n, limit, incId)
+  let wasIterating = vector >= 0 and g.tables[vector].iterating
+  if vector >= 0:
+    g.vectorOwner[int(n.a) + 3] = vector + 1
+    g.tables[vector].iterating = true
+  discard statements(g, t, n.c, false)
+  if vector >= 0:
+    g.tables[vector].iterating = wasIterating
+    g.vectorOwner[int(n.a) + 3] = 0
+  # Stop on signed wraparound, even with a non-unit step.
+  let next = "advance." & $id
+  declare(g, next, "(add (i 64) " & counter & " " & step & ")")
+  line(g, "(if (elif (neq (lt " & next & " " & counter & ") (lt " & step & " 0)) (stmts (jmp " & done & "))))")
+  line(g, "(asgn " & counter & " " & next & ") ))")
+  line(g, "(lab :" & done & ")")
+
+proc printCall(g: var Generator; t: Tree; n, call: SynNode) {.raises.} =
+  var arg = call.b
+  var fmt = ""
+  var args = ""
+  while arg != 0:
+    if arg != call.b: fmt.add '\t'
+    let item = node(t, arg)
+    if item.kind == nString:
+      let text = t.literals[int(item.a)].s.s
+      for c in text:
+        if c == '\0':
+          fmt.add "%c"
+          args.add " (conv (i 32) 0)"
+        else:
+          if c == '%': fmt.add '%'
+          fmt.add c
+    else:
+      let itemValue = expression(g, t, arg, 0)
+      case itemValue.kind
+      of tyFloat:
+        let value = itemValue.code
+        let buf = "buf." & $arg
+        let text = "(addr (at " & buf & " 0))"
+        line(g, "(var :" & buf & " . Buffer.0 .)")
+        line(g, "(var :len." & $arg & " . (i 32) (call format.0 " & text & " 64 \"%.14g\" " & value & "))")
+        line(g, "(if (elif (eq (conv (u 64) len." & $arg & ") (call span.0 " & text &
+          " \"-0123456789\")) (stmts (call suffix.0 " & text & " \".0\"))))")
+        fmt.add "%s"
+        args.add " " & text
+      of tyInt:
+        fmt.add "%lld"
+        args.add " " & itemValue.code
+      of tyString:
+        fmt.add "%s"
+        args.add " " & itemValue.code
+      else: reject(g, n, "cannot print a closure")
+    arg = node(t, arg).next
+  line(g, "(call printInt.0 " & escape(fmt & "\n", false) & args & ")")
+
+proc callStat(g: var Generator; t: Tree; n: SynNode) {.raises.} =
+  let call = node(t, n.a)
+  let target = node(t, call.a)
+  if call.kind != nCall: reject(g, n, "unsupported method call")
+  if g.active < 0 and libraryCall(t, call, "insert"):
+    let tab = tableId(g, t, call.b)
+    let arg = node(t, call.b).next
+    if arg == 0 or node(t, arg).next != 0: reject(g, n, "expected table.insert(array, value)")
+    pushItem(g, t, call, tab, arg)
+    return
+  if target.kind in {nLocal, nUpval}:
+    discard invoke(g, t, n.a, 0, true)
+    return
+  if g.active >= 0 or target.kind != nIndex: reject(g, n, "expected print(...)")
+  let env = node(t, target.a)
+  let key = node(t, target.b)
+  if env.kind != nUpval or env.a != 0 or key.kind != nString or t.literals[int(key.a)].s.s != "print":
+    reject(g, n, "only the standard print function is supported")
+  printCall(g, t, n, call)
+
 proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): bool {.raises.} =
   ## True if the block ends with an unconditional return.
   let outerPop = g.popTab
@@ -273,75 +459,15 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
     let n = node(t, id)
     if id != first or n.kind notin {nLocalStat, nAssign, nCallStat}: g.popTab = -1
     case n.kind
-    of nLocalStat:
-      var arg = n.b
-      for j in 0 ..< int(n.c):
-        let v = n.a + int32(j)
-        if arg == 0 or t.variables[int(v)].attrib == atClose: reject(g, n, "expected an initialized ordinary local")
-        let rhs = node(t, arg)
-        if rhs.kind == nTable:
-          constructor(g, t, v, rhs, top, n.next)
-        else:
-          if not g.assigned[int(v)]: g.bounds[int(v)] = bounds(g, t, arg)
-          let value = expression(g, t, arg, 0)
-          g.kinds[int(v)] = value.kind
-          if value.kind == tyClosure:
-            if value.layout < 0 or t.variables[int(v)].captured:
-              reject(g, n, "closure must have a single local owner")
-            g.layouts[int(v)] = value.layout
-          if top and t.variables[int(v)].captured:
-            g.shared[int(v)] = true
-            g.globals.add " (gvar :" & local(v) & " . " & nativeType(value.kind, -1) & " .)\n"
-            line(g, "(asgn " & local(v) & " " & value.code & ")")
-          else: typed(g, local(v), value)
-        arg = rhs.next
-      if arg != 0: reject(g, n, "too many initializers")
-    of nAssign:
-      let firstTarget = node(t, n.a)
-      if firstTarget.kind == nIndex:
-        writeTable(g, t, firstTarget, n.b)
-      else:
-        # Evaluate every RHS before modifying any target, including swaps.
-        var arg = n.b
-        var item = n.a
-        var targets: seq[int32] = @[]
-        while item != 0:
-          let target = node(t, item)
-          targets.add item
-          if arg == 0: reject(g, n, "too few assignment values")
-          let slot = location(g, t, target)
-          let value = expression(g, t, arg, 0)
-          if slot.kind != value.kind: reject(g, n, "assignment changes type")
-          typed(g, "rhs." & $item, value)
-          arg = node(t, arg).next
-          item = target.next
-        if arg != 0: reject(g, n, "too many assignment values")
-        # As in the interpreter the last target is stored first.
-        while targets.len > 0:
-          item = targets.pop()
-          line(g, "(asgn " & location(g, t, node(t, item)).code & " rhs." & $item & ")")
+    of nLocalStat: localStat(g, t, n, top)
+    of nAssign: assignment(g, t, n)
     of nLocalFunction:
       if not top: reject(g, n, "only top-level named functions are supported")
       let index = int(node(t, n.b).a)
       if t.functions[index].isVararg: reject(g, n, "variadic functions are not supported")
       g.funcs[int(n.a)] = index
     of nReturn:
-      if g.active < 0: reject(g, n, "use print at top level")
-      if n.a == 0:
-        setReturn(g, n, tyVoid)
-        line(g, "(ret .)")
-      else:
-        let returned = node(t, n.a)
-        if returned.next != 0: reject(g, n, "multiple return values")
-        if returned.kind == nFunction:
-          makeClosure(g, t, returned)
-        else:
-          let value = if returned.kind == nCall: invoke(g, t, n.a, 0, false, true)
-                      else: expression(g, t, n.a, 0)
-          if value.kind == tyClosure: reject(g, n, "forwarding a closure")
-          if value.kind != tyVoid:  # a direct tail call already emitted its jump
-            setReturn(g, n, value.kind)
-            line(g, "(ret " & value.code & ")")
+      returnStat(g, t, n)
       result = true
     of nIf:
       let test = condition(g, t, n.a)
@@ -359,122 +485,10 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
     of nGoto:
       if n.b != 1: reject(g, n, "only break is supported")
       line(g, "(jmp " & endLabel(n.a) & ")")
-    of nWhile, nRepeat:
-      let again = "again." & $id
-      let done = endLabel(n.c)
-      line(g, "(lab :" & again & ")")
-      if n.kind == nWhile:
-        let test = condition(g, t, n.a)
-        line(g, "(if (elif (not " & test & ") (stmts (jmp " & done & "))))")
-        discard statements(g, t, n.b, false, guardedVector(g, t, n.a))
-      else:
-        discard statements(g, t, n.a, false)
-        let test = condition(g, t, n.b)
-        line(g, "(if (elif " & test & " (stmts (jmp " & done & "))))")
-      line(g, "(jmp " & again & ")")
-      line(g, "(lab :" & done & ")")
+    of nWhile, nRepeat: loop(g, t, n, id)
     of nForIn: iterate(g, t, n, id)
-    of nForNum:
-      let limit = node(t, n.b).next
-      let incId = node(t, limit).next
-      let counter = local(n.a)
-      let bound = local(n.a + 1)
-      let step = local(n.a + 2)
-      let start = integer(g, t, n.b)
-      declare(g, counter, start)
-      let stop = integer(g, t, limit)
-      declare(g, bound, stop)
-      let delta = if incId == 0: "1" else: integer(g, t, incId)
-      declare(g, step, delta)
-      let lowBound = bounds(g, t, n.b)
-      let highBound = bounds(g, t, limit)
-      if lowBound.known and highBound.known and not g.assigned[int(n.a) + 3]:
-        let stride = bounds(g, t, incId)
-        if incId == 0 or (stride.known and stride.lo > 0):
-          # If the start exceeds the limit, the body cannot execute.
-          if lowBound.lo <= highBound.hi:
-            g.bounds[int(n.a) + 3] = Bounds(known: true, lo: lowBound.lo, hi: highBound.hi)
-        else:
-          g.bounds[int(n.a) + 3] = Bounds(known: true, lo: min(lowBound.lo, highBound.lo), hi: max(lowBound.hi, highBound.hi))
-      let done = endLabel(n.d)
-      line(g, "(if (elif (eq " & step & " 0) (stmts " & stop(g, n, "'for' step is zero") & ")))")
-      line(g, "(while (or (and (lt 0 " & step & ") (le " & counter & " " & bound & "))" &
-        " (and (lt " & step & " 0) (le " & bound & " " & counter & "))) (stmts")
-      g.kinds[int(n.a) + 3] = tyInt
-      declare(g, local(n.a + 3), counter)
-      # A direct 1..#v traversal proves reads of v[i] safe while v is stable.
-      let vector = traversal(g, t, n, limit, incId)
-      let wasIterating = vector >= 0 and g.tables[vector].iterating
-      if vector >= 0:
-        g.vectorOwner[int(n.a) + 3] = vector + 1
-        g.tables[vector].iterating = true
-      discard statements(g, t, n.c, false)
-      if vector >= 0:
-        g.tables[vector].iterating = wasIterating
-        g.vectorOwner[int(n.a) + 3] = 0
-      # Stop on signed wraparound, even with a non-unit step.
-      let next = "advance." & $id
-      declare(g, next, "(add (i 64) " & counter & " " & step & ")")
-      line(g, "(if (elif (neq (lt " & next & " " & counter & ") (lt " & step & " 0)) (stmts (jmp " & done & "))))")
-      line(g, "(asgn " & counter & " " & next & ") ))")
-      line(g, "(lab :" & done & ")")
-    of nCallStat:
-      let call = node(t, n.a)
-      let target = node(t, call.a)
-      if call.kind != nCall: reject(g, n, "unsupported method call")
-      if g.active < 0 and libraryCall(t, call, "insert"):
-        let tab = tableId(g, t, call.b)
-        let arg = node(t, call.b).next
-        if arg == 0 or node(t, arg).next != 0: reject(g, n, "expected table.insert(array, value)")
-        pushItem(g, t, call, tab, arg)
-        id = n.next
-        continue
-      if target.kind in {nLocal, nUpval}:
-        discard invoke(g, t, n.a, 0, true)
-        id = n.next
-        continue
-      if g.active >= 0 or target.kind != nIndex: reject(g, n, "expected print(...)")
-      let env = node(t, target.a)
-      let key = node(t, target.b)
-      if env.kind != nUpval or env.a != 0 or key.kind != nString or t.literals[int(key.a)].s.s != "print":
-        reject(g, n, "only the standard print function is supported")
-      var arg = call.b
-      var fmt = ""
-      var args = ""
-      while arg != 0:
-        if arg != call.b: fmt.add '\t'
-        let item = node(t, arg)
-        if item.kind == nString:
-          let text = t.literals[int(item.a)].s.s
-          for c in text:
-            if c == '\0':
-              fmt.add "%c"
-              args.add " (conv (i 32) 0)"
-            else:
-              if c == '%': fmt.add '%'
-              fmt.add c
-        else:
-          let itemValue = expression(g, t, arg, 0)
-          case itemValue.kind
-          of tyFloat:
-            let value = itemValue.code
-            let buf = "buf." & $arg
-            let text = "(addr (at " & buf & " 0))"
-            line(g, "(var :" & buf & " . Buffer.0 .)")
-            line(g, "(var :len." & $arg & " . (i 32) (call format.0 " & text & " 64 \"%.14g\" " & value & "))")
-            line(g, "(if (elif (eq (conv (u 64) len." & $arg & ") (call span.0 " & text &
-              " \"-0123456789\")) (stmts (call suffix.0 " & text & " \".0\"))))")
-            fmt.add "%s"
-            args.add " " & text
-          of tyInt:
-            fmt.add "%lld"
-            args.add " " & itemValue.code
-          of tyString:
-            fmt.add "%s"
-            args.add " " & itemValue.code
-          else: reject(g, n, "cannot print a closure")
-        arg = node(t, arg).next
-      line(g, "(call printInt.0 " & escape(fmt & "\n", false) & args & ")")
+    of nForNum: forNum(g, t, n, id)
+    of nCallStat: callStat(g, t, n)
     else: reject(g, n, "unsupported statement " & $n.kind)
     id = n.next
   g.popTab = outerPop

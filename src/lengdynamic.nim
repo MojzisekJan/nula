@@ -452,6 +452,123 @@ proc operation(d: var Dynamic; t: Tree; id: int32; depth: int; first: string): s
   a.add " " & b
   result = applied(d,t,id,binaryName(n.op),a)
 
+proc operator(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int): string {.raises.} =
+  if inChain(n):
+    # The parser reads a + b + c + ... in a loop, so the length of such a chain has no limit.
+    var above: seq[int32] = @[]
+    var at = id
+    while inChain(node(t,node(t,at).a)):
+      above.add at
+      at = node(t,at).a
+    result = operation(d,t,at,depth,"")
+    while above.len > 0: result = operation(d,t,above.pop(),depth,result)
+    return
+  if n.op == oConcat:
+    let left = node(t,n.a)
+    let right = node(t,n.b)
+    if left.kind == nLocal and d.buffers[int(left.a)]:
+      let x = expr(d,t,n.a,depth+1)
+      let y = expr(d,t,n.b,depth+1)
+      emitLine(d,call("here",$d.unit & " " & $n.line))
+      return temp(d,call("appendPrivate",x & " " & y))
+    if right.kind == nBinary and right.op == oConcat:
+      return chain(d,t,id,depth)
+  let op = binaryName(n.op)
+  if n.op == oConcat:
+    copyStep(d,node(t,n.a))
+    copyStep(d,node(t,n.b))
+  if op.len == 0: unsupported(d, n, "unsupported dynamic operator " & $n.op)
+  var a = expr(d,t,n.a,depth+1)
+  if n.kind == nBinary:
+    inc d.held
+    let b = expr(d, t, n.b, depth+1)
+    dec d.held
+    a.add " " & b
+  result = applied(d,t,id,op,a)
+
+proc newFunction(d: var Dynamic; t: Tree; n: SynNode): string {.raises.} =
+  steps(d)
+  if not isMain(d): emitLine(d,call("pollHeap"))
+  let f = t.functions[int(n.a)]
+  result = temp(d, call("makeFn", $(d.offset+int(n.a)) & " " & $f.upvalues.len))
+  for j in 0 ..< f.upvalues.len:
+    let u = f.upvalues[j]
+    let x = if u.fromLocal: localSlot(d,int(u.source)) else: call("env", "self.0 " & $u.source)
+    emitLine(d, call("capture", result & " " & $j & " " & x))
+
+proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.} =
+  steps(d)
+  if not isMain(d): emitLine(d,call("pollHeap"))
+  if n.b == 0 and n.c == 0: result = temp(d,call("table"))
+  else: result = temp(d,call("sizedTable",$n.b & " " & $n.c))
+  var field = n.a
+  var i = 1
+  var pending: seq[string] = @[]
+  var expanded = false
+  while field != 0:
+    let f = node(t, field)
+    var spread = false
+    d.held += pending.len+1
+    if f.kind == nPair:
+      let k = operand(d,t,f.a,depth+1)
+      let v = expr(d, t, f.b, depth+1)
+      d.held -= pending.len+1
+      emitLine(d, call("putraw", result & " " & k & " " & v))
+    else:
+      let v = expr(d, t, f.a, depth+1)
+      d.held -= pending.len+1
+      spread = f.next == 0 and unpacked(node(t, f.a))
+      if not spread: pending.add v
+    # Lua flushes list fields in batches, after interleaved record writes.
+    if pending.len == 50 or f.next == 0:
+      for j in 0 ..< pending.len:
+        emitLine(d, call("putraw", result & " " & $(2*i+1) & " " & pending[j]))
+        inc i
+      pending = @[]
+      if spread:
+        expanded = true
+        emitLine(d, call("appendResults", result & " " & $i))
+    field = f.next
+  if i > 1 and not expanded: emitLine(d,call("constructed",result & " " & $(i-1)))
+
+proc indexValue(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.} =
+  let base = node(t,n.a)
+  let key = node(t,n.b)
+  steps(d)
+  if not d.mutableEnv and base.kind == nUpval and envRef(t,d.fn,int(base.a)) and key.kind == nString:
+    let name = t.literals[int(key.a)].s.s
+    result = constant(d,"lookup(library," & escape(name,true) & ")")
+  else:
+    let a = operand(d,t,n.a,depth+1)
+    let k = expr(d,t,n.b,depth+1)
+    emitLine(d,call("here",$d.unit & " " & $n.line))
+    let name = indexOrigin(d,t,n.a)
+    result = temp(d,call("getNamed",a & " " & k & " " & name))
+
+proc called(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int): string {.raises.} =
+  let candidate = node(t,n.b)
+  if candidate.kind == nFunction and candidate.next == 0 and
+      (coroutineOp(t,d.fn,n,"wrap") or coroutineOp(t,d.fn,n,"create")):
+    let child = int(candidate.a)
+    d.direct[child] = not d.tracing and resumable(t,child,t.functions[child].body,false,0)
+  var fn = expr(d, t, n.a, depth+1)
+  if n.kind == nMethod: steps(d)
+  else: copyStep(d,node(t,n.a))
+  var receiver = ""
+  if n.kind == nMethod:
+    receiver = fn
+    let k = strConst(d, t.literals[int(n.c)].s.s)
+    emitLine(d,call("here",$d.unit & " " & $n.line))
+    let name = indexOrigin(d,t,n.a)
+    fn = temp(d,call("getNamed",receiver & " " & k & " " & name))
+  inc d.held
+  let a = args(d, t, n.b, depth+1, receiver)
+  dec d.held
+  emitLine(d,call("here",$d.unit & " " & $n.line))
+  steps(d)
+  let invocation = namedCall(d,t,n,fn & " " & actuals(a),d.tail == id)
+  result = temp(d,invocation)
+
 proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   let n = node(t, id)
   if depth > 1000: unsupported(d, n, "expression nesting limit")
@@ -473,118 +590,11 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
     if not envRef(t,d.fn,int(n.a)): steps(d)
     result = temp(d, call("getcell", call("env", "self.0 " & $n.a)))
   of nParen: result = expr(d, t, n.a, depth+1)
-  of nAnd, nOr, nUnary, nBinary:
-    if inChain(n):
-      # The parser reads a + b + c + ... in a loop, so the length of such a chain has no limit.
-      var above: seq[int32] = @[]
-      var at = id
-      while inChain(node(t,node(t,at).a)):
-        above.add at
-        at = node(t,at).a
-      result = operation(d,t,at,depth,"")
-      while above.len > 0: result = operation(d,t,above.pop(),depth,result)
-      return
-    if n.op == oConcat:
-      let left = node(t,n.a)
-      let right = node(t,n.b)
-      if left.kind == nLocal and d.buffers[int(left.a)]:
-        let x = expr(d,t,n.a,depth+1)
-        let y = expr(d,t,n.b,depth+1)
-        emitLine(d,call("here",$d.unit & " " & $n.line))
-        return temp(d,call("appendPrivate",x & " " & y))
-      if right.kind == nBinary and right.op == oConcat:
-        return chain(d,t,id,depth)
-    let op = binaryName(n.op)
-    if n.op == oConcat:
-      copyStep(d,node(t,n.a))
-      copyStep(d,node(t,n.b))
-    if op.len == 0: unsupported(d, n, "unsupported dynamic operator " & $n.op)
-    var a = expr(d,t,n.a,depth+1)
-    if n.kind == nBinary:
-      inc d.held
-      let b = expr(d, t, n.b, depth+1)
-      dec d.held
-      a.add " " & b
-    result = applied(d,t,id,op,a)
-  of nFunction:
-    steps(d)
-    if not isMain(d): emitLine(d,call("pollHeap"))
-    let f = t.functions[int(n.a)]
-    result = temp(d, call("makeFn", $(d.offset+int(n.a)) & " " & $f.upvalues.len))
-    for j in 0 ..< f.upvalues.len:
-      let u = f.upvalues[j]
-      let x = if u.fromLocal: localSlot(d,int(u.source)) else: call("env", "self.0 " & $u.source)
-      emitLine(d, call("capture", result & " " & $j & " " & x))
-  of nTable:
-    steps(d)
-    if not isMain(d): emitLine(d,call("pollHeap"))
-    if n.b == 0 and n.c == 0: result = temp(d,call("table"))
-    else: result = temp(d,call("sizedTable",$n.b & " " & $n.c))
-    var field = n.a
-    var i = 1
-    var pending: seq[string] = @[]
-    var expanded = false
-    while field != 0:
-      let f = node(t, field)
-      var spread = false
-      d.held += pending.len+1
-      if f.kind == nPair:
-        let k = operand(d,t,f.a,depth+1)
-        let v = expr(d, t, f.b, depth+1)
-        d.held -= pending.len+1
-        emitLine(d, call("putraw", result & " " & k & " " & v))
-      else:
-        let v = expr(d, t, f.a, depth+1)
-        d.held -= pending.len+1
-        spread = f.next == 0 and unpacked(node(t, f.a))
-        if not spread: pending.add v
-      # Lua flushes list fields in batches, after interleaved record writes.
-      if pending.len == 50 or f.next == 0:
-        for j in 0 ..< pending.len:
-          emitLine(d, call("putraw", result & " " & $(2*i+1) & " " & pending[j]))
-          inc i
-        pending = @[]
-        if spread:
-          expanded = true
-          emitLine(d, call("appendResults", result & " " & $i))
-      field = f.next
-    if i > 1 and not expanded: emitLine(d,call("constructed",result & " " & $(i-1)))
-  of nIndex:
-    let base = node(t,n.a)
-    let key = node(t,n.b)
-    steps(d)
-    if not d.mutableEnv and base.kind == nUpval and envRef(t,d.fn,int(base.a)) and key.kind == nString:
-      let name = t.literals[int(key.a)].s.s
-      result = constant(d,"lookup(library," & escape(name,true) & ")")
-    else:
-      let a = operand(d,t,n.a,depth+1)
-      let k = expr(d,t,n.b,depth+1)
-      emitLine(d,call("here",$d.unit & " " & $n.line))
-      let name = indexOrigin(d,t,n.a)
-      result = temp(d,call("getNamed",a & " " & k & " " & name))
-  of nCall, nMethod:
-    let candidate = node(t,n.b)
-    if candidate.kind == nFunction and candidate.next == 0 and
-        (coroutineOp(t,d.fn,n,"wrap") or coroutineOp(t,d.fn,n,"create")):
-      let child = int(candidate.a)
-      d.direct[child] = not d.tracing and resumable(t,child,t.functions[child].body,false,0)
-    var fn = expr(d, t, n.a, depth+1)
-    if n.kind == nMethod: steps(d)
-    else: copyStep(d,node(t,n.a))
-    var receiver = ""
-    if n.kind == nMethod:
-      receiver = fn
-      let k = strConst(d, t.literals[int(n.c)].s.s)
-      emitLine(d,call("here",$d.unit & " " & $n.line))
-      let name = indexOrigin(d,t,n.a)
-      fn = temp(d,call("getNamed",receiver & " " & k & " " & name))
-    inc d.held
-    let a = args(d, t, n.b, depth+1, receiver)
-    dec d.held
-    emitLine(d,call("here",$d.unit & " " & $n.line))
-    steps(d)
-    let invocation = namedCall(d,t,n,fn & " " & actuals(a),d.tail == id)
-    result = temp(d,invocation)
+  of nAnd, nOr, nUnary, nBinary: result = operator(d,t,n,id,depth)
+  of nFunction: result = newFunction(d,t,n)
+  of nTable: result = newTable(d,t,n,depth)
+  of nIndex: result = indexValue(d,t,n,depth)
+  of nCall, nMethod: result = called(d,t,n,id,depth)
   of nVararg:
     steps(d)
     result = temp(d, call("rest", $t.functions[d.fn].numParams & " argc.0 argv.0"))
@@ -684,6 +694,189 @@ proc numericRun(d: var Dynamic; t: Tree; first: int32): int32 =
   assign(d,i,"(add (i 64) " & i & " 1)")
   emitLine(d,"))")
 
+proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.}
+
+proc localStat(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
+  if d.direct[d.fn] and node(t,n.b).kind == nCall:
+    suspend(d,t,n.b)
+    for j in 0 ..< int(n.c): bindLocal(d,t,int(n.a)+j,call("resultAt",$j))
+  else:
+    let a = args(d,t,n.b,0)
+    for j in 0 ..< int(n.c): bindLocal(d,t,int(n.a)+j,item(a,j))
+  for j in 0 ..< int(n.c):
+    inc d.live
+    let index = int(n.a)+j
+    if d.tracing or isMain(d): d.locals.add index
+    if t.variables[index].attrib == atClose:
+      let name = strConst(d,t.variables[index].name)
+      emitLine(d,call("here",$d.unit & " " & $n.line))
+      emitLine(d,call("deferClose",localValue(d,t,index) & " " & name))
+      d.closers.add d.live
+
+proc assignment(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
+  var targets: seq[string] = @[]
+  var indirect: seq[bool] = @[]
+  var p = n.a
+  while p != 0:
+    let dst = node(t,p)
+    indirect.add dst.kind != nLocal
+    case dst.kind
+    of nLocal:
+      let i = int(dst.a)
+      if t.variables[i].captured: targets.add "(call setcell.0 " & localSlot(d,i)
+      else: targets.add "(asgn " & localSlot(d,i)
+    of nUpval:
+      targets.add "(call setcell.0 " & call("env","self.0 " & $dst.a)
+    of nIndex:
+      let x = operand(d,t,dst.a,0,dst.next,node(t,dst.b).kind == nString)
+      let k = operand(d,t,dst.b,0,dst.next)
+      let name = indexOrigin(d,t,dst.a)
+      targets.add "(call putNamed.0 " & x & " " & k & " " & name
+    else: unsupported(d,n,"assignment target")
+    p = dst.next
+  let a = args(d,t,n.b,0)
+  # A __newindex method can itself overwrite the multiple-result area.
+  var values: seq[string] = @[]
+  for j in 0 ..< targets.len: values.add temp(d,item(a,j))
+  emitLine(d,call("here",$d.unit & " " & $n.line))
+  var j = targets.len
+  while j > 0:
+    dec j
+    if indirect[j]: steps(d)
+    emitLine(d,targets[j] & " " & values[j] & ")")
+
+proc returnStat(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
+  let value = node(t,n.a)
+  # A direct call to a stable built-in cannot recurse through the
+  # compiled function. Keep the arguments in their original slots.
+  var builtin = false
+  if not d.mutableEnv and value.kind == nCall:
+    let field = node(t,value.a)
+    if field.kind == nIndex and node(t,field.a).kind == nUpval and envRef(t,d.fn,int(node(t,field.a).a)):
+      builtin = literalKey(t,field.b,"setmetatable") or literalKey(t,field.b,"select") or
+        literalKey(t,field.b,"type") or literalKey(t,field.b,"rawget")
+  if not builtin and d.closers.len == 0 and value.next == 0 and value.kind in {nCall,nMethod}:
+    d.tail = n.a
+    let request = expr(d,t,n.a,0)
+    d.tail = 0
+    emitLine(d,"(ret " & request & ")")
+  else:
+    let a = args(d,t,n.a,0)
+    steps(d)
+    if d.closers.len > 0:
+      emitLine(d,call("give",actuals(a)))
+      emitLine(d,"(ret (call returnClosed.0 base.0))")
+    else: emitLine(d,"(ret " & call("give",actuals(a)) & ")")
+
+proc loop(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
+  let again = "again." & $id
+  let done = endLabel(n.c)
+  emitLine(d,"(lab :" & again & ")")
+  if n.kind == nWhile:
+    let cond = expr(d,t,n.a,0)
+    emitLine(d,"(if (elif (not " & testValue(cond) & ") (stmts (jmp " & done & "))))")
+    blockCode(d,t,n.b)
+  else:
+    let before = d.closers.len
+    let active = d.live
+    let savedLocals = d.locals.len
+    blockCode(d,t,n.a,true)
+    let cond = temp(d,expr(d,t,n.b,0))
+    finishBlock(d,before,active,savedLocals)
+    emitLine(d,"(if (elif " & testValue(cond) & " (stmts (jmp " & done & "))))")
+  poll(d,n.line)
+  emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
+
+proc forIn(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
+  let start = d.offsets[int(n.a)]
+  let a = args(d,t,n.b,0)
+  for i in 0 ..< 4: assign(d,slot(start+i),item(a,i))
+  let saved = d.closers.len
+  let active = d.live
+  d.live += 4+int(n.e)
+  let iterName = strConst(d,"(for state)")
+  emitLine(d,call("here",$d.unit & " " & $n.line))
+  emitLine(d,call("deferClose",slot(start+3) & " " & iterName))
+  d.closers.add active+4
+  let again = "again." & $id
+  let done = endLabel(n.d)
+  emitLine(d,"(lab :" & again & ")")
+  let label = strConst(d,"for iterator")
+  let k = temp(d,call("invokeNamed",slot(start) & " 2 " & addrAt(start+1) & " 0 6 " & label))
+  emitLine(d,"(if (elif (eq " & k & " 0) (stmts (jmp " & done & "))))")
+  assign(d,slot(start+2),k)
+  for j in 0 ..< int(n.e): bindLocal(d,t,int(n.a)+4+j,call("resultAt",$j))
+  blockCode(d,t,n.c)
+  poll(d,n.line)
+  emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
+  finishBlock(d,saved,active,d.locals.len)
+  if isMain(d):
+    for j in 0 ..< 4+int(n.e): assign(d,slot(start+j),"0")
+
+proc forNum(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
+  let limit = node(t,n.b).next
+  let step = node(t,limit).next
+  let a = expr(d,t,n.b,0)
+  let b = expr(d,t,limit,0)
+  let c = if step == 0: "3" else: expr(d,t,step,0)
+  copyStep(d,node(t,n.b))
+  copyStep(d,node(t,limit))
+  if step == 0: steps(d)
+  else: copyStep(d,node(t,step))
+  steps(d)
+  emitLine(d,call("here",$d.unit & " " & $n.line))
+  # Integer initial values and steps keep an integer induction variable
+  # even if the limit is a floating-point number or numeric string.
+  let simpleLimit = isIntLiteral(t,n.b) and step == 0 and
+    t.literals[int(node(t,n.b).a)].i != low(int64)
+  if simpleLimit or (isIntLiteral(t,n.b) and isIntLiteral(t,limit) and (step == 0 or isIntLiteral(t,step))):
+    let highValue = if simpleLimit: call("positiveLimit",b) else: call("asint",b)
+    var i, hi, delta: string
+    if d.direct[d.fn]:
+      i = localSlot(d,int(n.a))
+      hi = localSlot(d,int(n.a)+1)
+      delta = localSlot(d,int(n.a)+2)
+      assign(d,i,call("asint",a))
+      assign(d,hi,highValue)
+      assign(d,delta,call("asint",c))
+    else:
+      i = temp(d,call("asint",a))
+      hi = temp(d,highValue)
+      delta = temp(d,call("asint",c))
+    let done = endLabel(n.d)
+    emitLine(d,"(if (elif (eq " & delta & " 0) (stmts " & call("badStep") & ")))")
+    emitLine(d,"(while (or (and (lt 0 " & delta & ") (le " & i & " " & hi &
+      ")) (and (lt " & delta & " 0) (le " & hi & " " & i & "))) (stmts")
+    if d.tracing:
+      assign(d,localSlot(d,int(n.a)),call("integer",i))
+      assign(d,localSlot(d,int(n.a)+1),call("forRemaining",i & " " & hi & " " & delta))
+      assign(d,localSlot(d,int(n.a)+2),call("integer",delta))
+    bindLocal(d,t,int(n.a)+3,call("integer",i))
+    d.live += 4
+    blockCode(d,t,n.c)
+    d.live -= 4
+    poll(d,n.line)
+    let next = temp(d,"(add (i 64) " & i & " " & delta & ")")
+    emitLine(d,"(if (elif (neq (lt " & next & " " & i & ") (lt " & delta & " 0)) (stmts (jmp " & done & "))))")
+    assign(d,i,next)
+    emitLine(d,")) (lab :" & done & ")")
+  else:
+    let state = localSlot(d,int(n.a))
+    let again = "again." & $id
+    let done = endLabel(n.d)
+    assign(d,state,call("forStart",a & " " & b & " " & c))
+    emitLine(d,"(lab :" & again & ")")
+    let current = temp(d,call("forNext",state))
+    emitLine(d,"(if (elif (eq " & current & " 0) (stmts (jmp " & done & "))))")
+    bindLocal(d,t,int(n.a)+3,current)
+    d.live += 4
+    blockCode(d,t,n.c)
+    d.live -= 4
+    poll(d,n.line)
+    emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
+  if d.tracing or isMain(d):
+    for j in 0 ..< 4: assign(d,localSlot(d,int(n.a)+j),if d.tracing: "4" else: "0")
+
 proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
   let previous = d.closers.len
   let level = d.live
@@ -693,22 +886,7 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
     let n = node(t,id)
     if d.tracing: emitLine(d,call("here",$d.unit & " " & $n.line))
     case n.kind
-    of nLocalStat:
-      if d.direct[d.fn] and node(t,n.b).kind == nCall:
-        suspend(d,t,n.b)
-        for j in 0 ..< int(n.c): bindLocal(d,t,int(n.a)+j,call("resultAt",$j))
-      else:
-        let a = args(d,t,n.b,0)
-        for j in 0 ..< int(n.c): bindLocal(d,t,int(n.a)+j,item(a,j))
-      for j in 0 ..< int(n.c):
-        inc d.live
-        let index = int(n.a)+j
-        if d.tracing or isMain(d): d.locals.add index
-        if t.variables[index].attrib == atClose:
-          let name = strConst(d,t.variables[index].name)
-          emitLine(d,call("here",$d.unit & " " & $n.line))
-          emitLine(d,call("deferClose",localValue(d,t,index) & " " & name))
-          d.closers.add d.live
+    of nLocalStat: localStat(d,t,n)
     of nLocalFunction:
       inc d.live
       let i = int(n.a)
@@ -722,63 +900,13 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
       if after != id:
         id = after
         continue
-      var targets: seq[string] = @[]
-      var indirect: seq[bool] = @[]
-      var p = n.a
-      while p != 0:
-        let dst = node(t,p)
-        indirect.add dst.kind != nLocal
-        case dst.kind
-        of nLocal:
-          let i = int(dst.a)
-          if t.variables[i].captured: targets.add "(call setcell.0 " & localSlot(d,i)
-          else: targets.add "(asgn " & localSlot(d,i)
-        of nUpval:
-          targets.add "(call setcell.0 " & call("env","self.0 " & $dst.a)
-        of nIndex:
-          let x = operand(d,t,dst.a,0,dst.next,node(t,dst.b).kind == nString)
-          let k = operand(d,t,dst.b,0,dst.next)
-          let name = indexOrigin(d,t,dst.a)
-          targets.add "(call putNamed.0 " & x & " " & k & " " & name
-        else: unsupported(d,n,"assignment target")
-        p = dst.next
-      let a = args(d,t,n.b,0)
-      # A __newindex method can itself overwrite the multiple-result area.
-      var values: seq[string] = @[]
-      for j in 0 ..< targets.len: values.add temp(d,item(a,j))
-      emitLine(d,call("here",$d.unit & " " & $n.line))
-      var j = targets.len
-      while j > 0:
-        dec j
-        if indirect[j]: steps(d)
-        emitLine(d,targets[j] & " " & values[j] & ")")
+      assignment(d,t,n)
     of nCallStat:
       if d.direct[d.fn]: suspend(d,t,n.a)
       else: discard expr(d,t,n.a,0)
       if isMain(d): emitLine(d,call("safeCollect",$d.frameSize & " " & addrAt(0)))
       else: emitLine(d,call("pollHeap"))
-    of nReturn:
-      let value = node(t,n.a)
-      # A direct call to a stable built-in cannot recurse through the
-      # compiled function. Keep the arguments in their original slots.
-      var builtin = false
-      if not d.mutableEnv and value.kind == nCall:
-        let field = node(t,value.a)
-        if field.kind == nIndex and node(t,field.a).kind == nUpval and envRef(t,d.fn,int(node(t,field.a).a)):
-          builtin = literalKey(t,field.b,"setmetatable") or literalKey(t,field.b,"select") or
-            literalKey(t,field.b,"type") or literalKey(t,field.b,"rawget")
-      if not builtin and d.closers.len == 0 and value.next == 0 and value.kind in {nCall,nMethod}:
-        d.tail = n.a
-        let request = expr(d,t,n.a,0)
-        d.tail = 0
-        emitLine(d,"(ret " & request & ")")
-      else:
-        let a = args(d,t,n.a,0)
-        steps(d)
-        if d.closers.len > 0:
-          emitLine(d,call("give",actuals(a)))
-          emitLine(d,"(ret (call returnClosed.0 base.0))")
-        else: emitLine(d,"(ret " & call("give",actuals(a)) & ")")
+    of nReturn: returnStat(d,t,n)
     of nIf:
       let cond = expr(d,t,n.a,0)
       emitLine(d,"(if (elif " & testValue(cond) & " (stmts")
@@ -799,112 +927,9 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
     of nLabel:
       emitLine(d,"(lab :" & endLabel(n.a) & ")")
       if n.b != 0: blockCode(d,t,n.b)
-    of nWhile, nRepeat:
-      let again = "again." & $id
-      let done = endLabel(n.c)
-      emitLine(d,"(lab :" & again & ")")
-      if n.kind == nWhile:
-        let cond = expr(d,t,n.a,0)
-        emitLine(d,"(if (elif (not " & testValue(cond) & ") (stmts (jmp " & done & "))))")
-        blockCode(d,t,n.b)
-      else:
-        let before = d.closers.len
-        let active = d.live
-        let savedLocals = d.locals.len
-        blockCode(d,t,n.a,true)
-        let cond = temp(d,expr(d,t,n.b,0))
-        finishBlock(d,before,active,savedLocals)
-        emitLine(d,"(if (elif " & testValue(cond) & " (stmts (jmp " & done & "))))")
-      poll(d,n.line)
-      emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
-    of nForIn:
-      let start = d.offsets[int(n.a)]
-      let a = args(d,t,n.b,0)
-      for i in 0 ..< 4: assign(d,slot(start+i),item(a,i))
-      let saved = d.closers.len
-      let active = d.live
-      d.live += 4+int(n.e)
-      let iterName = strConst(d,"(for state)")
-      emitLine(d,call("here",$d.unit & " " & $n.line))
-      emitLine(d,call("deferClose",slot(start+3) & " " & iterName))
-      d.closers.add active+4
-      let again = "again." & $id
-      let done = endLabel(n.d)
-      emitLine(d,"(lab :" & again & ")")
-      let label = strConst(d,"for iterator")
-      let k = temp(d,call("invokeNamed",slot(start) & " 2 " & addrAt(start+1) & " 0 6 " & label))
-      emitLine(d,"(if (elif (eq " & k & " 0) (stmts (jmp " & done & "))))")
-      assign(d,slot(start+2),k)
-      for j in 0 ..< int(n.e): bindLocal(d,t,int(n.a)+4+j,call("resultAt",$j))
-      blockCode(d,t,n.c)
-      poll(d,n.line)
-      emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
-      finishBlock(d,saved,active,d.locals.len)
-      if isMain(d):
-        for j in 0 ..< 4+int(n.e): assign(d,slot(start+j),"0")
-    of nForNum:
-      let limit = node(t,n.b).next
-      let step = node(t,limit).next
-      let a = expr(d,t,n.b,0)
-      let b = expr(d,t,limit,0)
-      let c = if step == 0: "3" else: expr(d,t,step,0)
-      copyStep(d,node(t,n.b))
-      copyStep(d,node(t,limit))
-      if step == 0: steps(d)
-      else: copyStep(d,node(t,step))
-      steps(d)
-      emitLine(d,call("here",$d.unit & " " & $n.line))
-      # Integer initial values and steps keep an integer induction variable
-      # even if the limit is a floating-point number or numeric string.
-      let simpleLimit = isIntLiteral(t,n.b) and step == 0 and
-        t.literals[int(node(t,n.b).a)].i != low(int64)
-      if simpleLimit or (isIntLiteral(t,n.b) and isIntLiteral(t,limit) and (step == 0 or isIntLiteral(t,step))):
-        let highValue = if simpleLimit: call("positiveLimit",b) else: call("asint",b)
-        var i, hi, delta: string
-        if d.direct[d.fn]:
-          i = localSlot(d,int(n.a))
-          hi = localSlot(d,int(n.a)+1)
-          delta = localSlot(d,int(n.a)+2)
-          assign(d,i,call("asint",a))
-          assign(d,hi,highValue)
-          assign(d,delta,call("asint",c))
-        else:
-          i = temp(d,call("asint",a))
-          hi = temp(d,highValue)
-          delta = temp(d,call("asint",c))
-        let done = endLabel(n.d)
-        emitLine(d,"(if (elif (eq " & delta & " 0) (stmts " & call("badStep") & ")))")
-        emitLine(d,"(while (or (and (lt 0 " & delta & ") (le " & i & " " & hi &
-          ")) (and (lt " & delta & " 0) (le " & hi & " " & i & "))) (stmts")
-        if d.tracing:
-          assign(d,localSlot(d,int(n.a)),call("integer",i))
-          assign(d,localSlot(d,int(n.a)+1),call("forRemaining",i & " " & hi & " " & delta))
-          assign(d,localSlot(d,int(n.a)+2),call("integer",delta))
-        bindLocal(d,t,int(n.a)+3,call("integer",i))
-        d.live += 4
-        blockCode(d,t,n.c)
-        d.live -= 4
-        poll(d,n.line)
-        let next = temp(d,"(add (i 64) " & i & " " & delta & ")")
-        emitLine(d,"(if (elif (neq (lt " & next & " " & i & ") (lt " & delta & " 0)) (stmts (jmp " & done & "))))")
-        assign(d,i,next)
-        emitLine(d,")) (lab :" & done & ")")
-      else:
-        let state = localSlot(d,int(n.a))
-        let again = "again." & $id
-        let done = endLabel(n.d)
-        assign(d,state,call("forStart",a & " " & b & " " & c))
-        emitLine(d,"(lab :" & again & ")")
-        let current = temp(d,call("forNext",state))
-        emitLine(d,"(if (elif (eq " & current & " 0) (stmts (jmp " & done & "))))")
-        bindLocal(d,t,int(n.a)+3,current)
-        d.live += 4
-        blockCode(d,t,n.c)
-        d.live -= 4
-        poll(d,n.line)
-        emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
-      if d.tracing or isMain(d):
-        for j in 0 ..< 4: assign(d,localSlot(d,int(n.a)+j),if d.tracing: "4" else: "0")
+    of nWhile, nRepeat: loop(d,t,n,id)
+    of nForIn: forIn(d,t,n,id)
+    of nForNum: forNum(d,t,n,id)
     else: unsupported(d,n,"unsupported statement " & $n.kind)
     id = n.next
   if not keep: finishBlock(d,previous,level,firstLocal)

@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, chars, state, args
+import value, chars, state, args, bytes, texts, patterns
 
 const
   MaxIntSize = 16
@@ -97,10 +97,21 @@ proc nextItem(L: State; f: var Format; total: int64): Item {.raises.} =
 
 proc addInt(s: var string; v: int64; f: Format; size: int; isSigned: bool) =
   ## Bytes beyond the eighth repeat the sign.
-  for i in 0 ..< size:
-    let place = if f.isLittle: i else: size - 1 - i
-    let b = if place < 8: (cast[uint64](v) shr (8 * place)) and 255'u64 elif v < 0 and isSigned: 255'u64 else: 0'u64
-    s.add char(int(b))
+  let old = s.len
+  let p = beginStore(s, old + size, old)
+  var rest = cast[uint64](v)
+  let used = min(size, 8)
+  if f.isLittle:
+    for i in 0 ..< used:
+      p[i] = char(int(rest and 255'u64))
+      rest = rest shr 8
+  else:
+    for i in 1 .. used:
+      p[size - i] = char(int(rest and 255'u64))
+      rest = rest shr 8
+  let sign = if v < 0 and isSigned: '\xFF' else: '\0'
+  for i in 8 ..< size: p[if f.isLittle: i else: size - 1 - i] = sign
+  endStore(s)
 
 proc floatBits(x: float; size: int): int64 =
   if size == 4:
@@ -125,7 +136,17 @@ proc bitsToFloat(bits: int64; size: int): float =
     copyMem(addr result, addr b, 8)
 
 proc addZeros(s: var string; n: int) =
-  for i in 1 .. n: s.add '\0'
+  if n <= 0: return
+  let old = s.len
+  zeroMem(beginStore(s, old + n, old), n)
+  endStore(s)
+
+proc makeRoom(L: State; s: var string; more: int) {.raises.} =
+  ## Memory for a large item, once and not more than it needs.
+  checkMemory(L, s.len + more)
+  var larger = newText(s.len + more)
+  larger.add s
+  s = larger
 
 proc packItem(L: State; s: var string; f: Format; item: Item; base, n, arg: int): int {.raises.} =
   ## The number of bytes in addition to the size of the item.
@@ -164,17 +185,17 @@ proc packItem(L: State; s: var string; f: Format; item: Item; base, n, arg: int)
 
 proc strPack*(L: State; base, n: int): int {.nimcall, raises.} =
   var f = newFormat(checkString(L, base, n, 1))
-  var s = ""
+  var s = takeScratch()
   var total = 0'i64
   push(L, vNil())           # the original has one too, a missing argument is called nil
   var arg = 1
   while f.at < f.text.len:
     let item = nextItem(L, f, total)
-    if item.size >= 1 shl 20: checkMemory(L, (s.len + item.size) * 3)
+    if item.size >= 1 shl 20: makeRoom(L, s, item.padding + item.size)
     addZeros(s, item.padding)
     if item.kind < pkPadding: inc arg
     total = total + int64(item.padding + item.size + packItem(L, s, f, item, base, n + 1, arg))
-  push(L, vStr(s))
+  push(L, finished(s))
   result = 1
 
 proc strPackSize*(L: State; base, n: int): int {.nimcall, raises.} =
@@ -189,10 +210,15 @@ proc strPackSize*(L: State; base, n: int): int {.nimcall, raises.} =
   push(L, vInt(total))
   result = 1
 
-proc byteOf(data: string; f: Format; at, size, i: int): uint64 {.inline.} =
-  uint64(ord(data[if f.isLittle: at + i else: at + size - 1 - i]))
+type Data = object
+  ## A string that the stack keeps alive.
+  p: Text
+  len: int
 
-proc readInt(L: State; data: string; f: Format; at, size: int; isSigned: bool): int64 {.raises.} =
+proc byteOf(data: Data; f: Format; at, size, i: int): uint64 {.inline.} =
+  uint64(ord(data.p[if f.isLittle: at + i else: at + size - 1 - i]))
+
+proc readInt(L: State; data: Data; f: Format; at, size: int; isSigned: bool): int64 {.raises.} =
   var r = 0'u64
   for i in 0 ..< min(size, 8): r = r or (byteOf(data, f, at, size, i) shl (8 * i))
   if size < 8 and isSigned:
@@ -204,10 +230,9 @@ proc readInt(L: State; data: string; f: Format; at, size: int; isSigned: bool): 
     if byteOf(data, f, at, size, i) != rest:
       failNative(L, $size & "-byte integer does not fit into Lua Integer")
 
-proc piece(data: string; at, count: int): Value =
-  if count == 0: vStr("") else: vStr(substr(data, at, at + count - 1))
+proc piece(data: Data; at, count: int): Value = cutText(at(data.p, at), count)
 
-proc unpackItem(L: State; data: string; f: Format; item: Item; at: int): int {.raises.} =
+proc unpackItem(L: State; data: Data; f: Format; item: Item; at: int): int {.raises.} =
   ## Pushes the value. The number of bytes in addition to the size of the item.
   result = 0
   let size = item.size
@@ -221,16 +246,16 @@ proc unpackItem(L: State; data: string; f: Format; item: Item; at: int): int {.r
     push(L, piece(data, at + size, int(len)))
     result = int(len)
   of pkZeroString:
-    var last = at
-    while last < data.len and data[last] != '\0': inc last
-    if last >= data.len: argError(L, 2, "unfinished string for format 'z'")
+    let last = indexOf(data.p, at, data.len, '\0')
+    if last < 0: argError(L, 2, "unfinished string for format 'z'")
     push(L, piece(data, at, last - at))
     result = last - at + 1
   of pkPadding, pkAlign, pkNothing: discard
 
 proc strUnpack*(L: State; base, n: int): int {.nimcall, raises.} =
   var f = newFormat(checkString(L, base, n, 1))
-  let data = checkString(L, base, n, 2)
+  let text = checkStr(L, base, n, 2)
+  let data = Data(p: textOf(text), len: text.s.len)
   let start = startPosition(optionalInt(L, base, n, 3, 1), data.len) - 1
   if start > int64(data.len): argError(L, 3, "initial position out of string")
   var at = int(start)

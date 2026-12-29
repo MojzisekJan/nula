@@ -2,16 +2,11 @@
 # passes data in a private directory. No Lua code runs in this process.
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
-import std/[syncio, osproc, cmdline]
+import std/[syncio, cmdline]
 from std/os import findExe, absolutePath
-import lengout, files, parser
+import lengout, files, parser, ctools
 
 const nulaLengc {.strdefine.} = "lengc"
-
-proc run(tool: string; args: openArray[string]): bool {.raises.} =
-  let child = startProcess(tool,args=args,options={poParentStreams})
-  try: result = waitForExit(child) == 0
-  finally: close(child)
 
 proc main(): int =
   if paramCount() != 1 or (paramStr(1) != "--build-chunk-v2" and paramStr(1) != "--check-chunk-v2"):
@@ -38,7 +33,7 @@ proc main(): int =
       writeFile("diagnostic","lengc failed to compile loaded code")
       return 1
     let cc = findExe("cc")
-    if cc.len == 0 or not run(absolutePath(cc),["-O0","-fwrapv","-ffp-contract=off","-fPIC","-fvisibility=hidden","-shared","-Wl,-z,defs","chunk.c","-o","chunk.so"]):
+    if cc.len == 0 or not run(absolutePath(cc),["-O0",Wrap,NoFusion,"-fPIC","-fvisibility=hidden","-shared","-Wl,-z,defs","chunk.c","-o","chunk.so"]):
       writeFile("diagnostic","C compiler failed to build loaded code")
       return 1
     return 0

@@ -3,9 +3,8 @@
 {.feature: "assumeSync".}
 
 import std/[syncio, tempfiles, paths, dirs]
-from std/osproc import startProcess, waitForExit, poParentStreams
 from std/os import findExe, splitFile, absolutePath, fileExists
-import files, chunks, lengout, oslib
+import files, chunks, lengout, oslib, ctools
 
 const
   nulaLengc {.strdefine.} = "lengc"
@@ -31,13 +30,6 @@ proc tool(name, otherwise: string): string {.raises.} =
   if not environment(name, path) or path.len == 0: path = otherwise
   let exe = findExe(path)
   result = if exe.len > 0: absolutePath(exe) else: ""
-
-proc run(exe, dir: string; args: openArray[string]): bool =
-  try:
-    let child = startProcess(exe, workingDir = dir, args = args, options = {poParentStreams})
-    try: result = waitForExit(child) == 0
-    finally: osproc.close(child)
-  except: result = false
 
 proc readSource(name: string; source, error: var string): bool =
   clearErrno()
@@ -72,12 +64,12 @@ proc generate(input, text, output: string; emitLeng, staticOnly, fastBuild: bool
     if lengc.len == 0 or cc.len == 0:
       return fail("set LENGC and CC to the paths of lengc and a C compiler")
     writeFile(dir & "/program.c.nif", ir)
-    if not run(lengc, dir, ["c", "--compileOnly", "--nimcache:.", "program.c.nif"]):
+    if not run(lengc, ["c", "--compileOnly", "--nimcache:.", "program.c.nif"], dir):
       return fail("lengc failed")
     let opt = if fastBuild: "-O0" else: "-O3"
-    var flags = @[opt, "-fwrapv", "-ffp-contract=off", "program.c", "-lm", "-o", "program"]
+    var flags = @[opt, Wrap, NoFusion, "program.c", "-lm", "-o", "program"]
     if compiler.len > 0: flags.add "-ldl"
-    if not run(cc, dir, flags): return fail("C compilation failed")
+    if not run(cc, flags, dir): return fail("C compilation failed")
 
   # Install only a finished file, atomically refusing existing files and symlinks.
   var dest = output

@@ -92,3 +92,11 @@ io.stderr:write("to stderr\n")
 -- a float with the value of an integer is written without ".0"
 io.write(1.0, " ", -0.0, " ", 2^53, " ", 1e15, " ", 1e100, " ", 2.5, " ", 1/0, " ", 3, " ", 1.0 .. "", "\n")
 io.stdout:write(1.0, "\n")
+-- the file counts as an argument of the iterator
+do
+  local name = os.tmpname()
+  local f = io.open(name, "w") f:write("1 2\nx\n") f:close()
+  print(pcall(io.lines(name, "x"))) print(pcall(io.lines(name, "n", "l", "?"))) print(pcall(io.lines(name, "l", {})))
+  for a, b in io.lines(name, "n", 1) do print(a, b) end
+  os.remove(name)
+end

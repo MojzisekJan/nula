@@ -226,9 +226,10 @@ proc nextLine(L: State; base, n: int): int {.nimcall, raises.} =
   if h.file.kind == hkClosed: failNative(L, "file is already closed")
   let count = L.stack[base - 1].nat.up.len - 2
   let first = L.top
-  if not hasRoom(L, count): failNative(L, "stack overflow (too many arguments)")
+  if not hasRoom(L, count + 1): failNative(L, "stack overflow (too many arguments)")
+  push(L, vNil())               # messages count the file as the first argument
   for i in 0 ..< count: push(L, bound(L, base, 2 + i))
-  result = readAll(L, h.file.f, first, count, 1)
+  result = readAll(L, h.file.f, first, count + 1, 2)
   if truthy(L.stack[L.top - result]): return
   if result > 1: failNative(L, toText(L, L.stack[L.top - result + 1]))
   if truthy(bound(L, base, 1)): discard closeHandle(L, h)

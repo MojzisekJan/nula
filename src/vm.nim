@@ -117,6 +117,17 @@ proc binaryMeta(L: State; a, b: Value; e: Event): ptr Value =
   result = eventOf(L, a, e)
   if result == nil: result = eventOf(L, b, e)
 
+proc stringArith(L: State; op: Op; nat: Native; a, b: Value): bool {.raises, noinline.} =
+  ## Calculates with numbers in strings without a call of the metamethod. False if the call is needed, also for the
+  ## message about a division by 0.
+  var x = vNil()
+  var y = vNil()
+  if nat.up[0].i != int64(ord(op)) or not toNumber(a, x) or not toNumber(b, y): return false
+  if (op == opMod or op == opIdiv) and y.kind == kInt and y.i == 0: return false
+  var r = vNil()
+  result = tryArith(L, op, x, y, r)
+  if result: setResult(L, r)
+
 proc startArith(L: State; op: Op; a, b: ptr Value; ra, rb: int) {.raises.} =
   if a.kind < kTable and b.kind < kTable:
     var r = vNil()
@@ -125,6 +136,7 @@ proc startArith(L: State; op: Op; a, b: ptr Value; ra, rb: int) {.raises.} =
       return
   let f = binaryMeta(L, a[], b[], Event(ord(evAdd) + ord(op) - ord(opAdd)))
   if f == nil: arithError(L, op, a[], b[], ra, rb)
+  if f.kind == kNative and f.nat.special == spStrArith and L.hookMask == 0 and stringArith(L, op, f.nat, a[], b[]): return
   startMeta(L, f, a, b)
 
 proc startUnary(L: State; op: Op; v: ptr Value; reg: int) {.raises.} =

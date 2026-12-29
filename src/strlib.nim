@@ -305,6 +305,6 @@ proc openString*(L: State) =
   setStr(meta, "__index", vTable(t))
   for op in [opAdd, opSub, opMul, opMod, opPow, opDiv, opIdiv]:
     let name = "__" & eventNames[Event(ord(evAdd) + ord(op) - ord(opAdd))]
-    setStr(meta, name, newNative(name, strArith, @[vInt(ord(op))]))
+    setStr(meta, name, vNative(Native(name: name, fn: strArith, special: spStrArith, up: @[vInt(ord(op))])))
   setStr(meta, "__unm", newNative("__unm", strArith, @[vInt(ord(opUnm))]))
   L.g.metas[ord(kStr)] = meta

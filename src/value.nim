@@ -128,7 +128,8 @@ type
 
   Special* = enum
     ## Functions that the interpreter knows. Those behind `spYield` it runs itself, because they call Lua functions.
-    spNone, spNext, spIpairs, spYield, spPcall, spXpcall, spPairs, spDofile
+    ## `spStrArith` is an operation of strings with the number of the instruction in `up`.
+    spNone, spStrArith, spNext, spIpairs, spYield, spPcall, spXpcall, spPairs, spDofile
 
   NativeFn* = proc (L: State; base, n: int): int {.nimcall, raises.}
     ## The arguments are L.stack[base ..< base + n]. The results are pushed, their number is returned.

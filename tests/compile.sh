@@ -134,7 +134,14 @@ print(swap(5000001,10,20), fact(10))
 LUA
 ./compiler compile --emit-leng tail.lua
 grep -q '(jmp recur[.]' tail.c.nif
-for name in specialize captures tail tables; do
+cat > targets.lua <<'LUA'
+local x, y = 1, 2
+x, x = 10, 20
+print(x)
+x, y, x = y, x, 7
+print(x, y)
+LUA
+for name in specialize captures tail tables targets; do
   ./compiler compile "$name.lua"
   "$lua" "$name.lua" > expected
   "./$name" > actual

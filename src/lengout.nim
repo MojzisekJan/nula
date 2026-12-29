@@ -284,8 +284,10 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
         # Evaluate every RHS before modifying any target, including swaps.
         var arg = n.b
         var item = n.a
+        var targets: seq[int32] = @[]
         while item != 0:
           let target = node(t, item)
+          targets.add item
           if arg == 0: reject(g, n, "too few assignment values")
           let slot = location(g, t, target)
           let value = expression(g, t, arg, 0)
@@ -294,11 +296,10 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
           arg = node(t, arg).next
           item = target.next
         if arg != 0: reject(g, n, "too many assignment values")
-        item = n.a
-        while item != 0:
-          let target = node(t, item)
-          line(g, "(asgn " & location(g, t, target).code & " rhs." & $item & ")")
-          item = target.next
+        # As in the interpreter the last target is stored first.
+        while targets.len > 0:
+          item = targets.pop()
+          line(g, "(asgn " & location(g, t, node(t, item)).code & " rhs." & $item & ")")
     of nLocalFunction:
       if not top: reject(g, n, "only top-level named functions are supported")
       let index = int(node(t, n.b).a)

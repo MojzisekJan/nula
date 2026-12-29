@@ -71,3 +71,5 @@ print(pcall(require, "b"))
 package.searchers = nil
 print(pcall(require, "b"))
 os.remove(name)
+-- a name ends at a zero byte
+print(load("x =", "ab\0cd")) print(load("x =", "=ab\0cd")) print(load("x =\0", nil)) print(load("\0x")) print(debug.getinfo(load("", "@ab\0cd"), "S").source)

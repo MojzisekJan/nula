@@ -46,11 +46,16 @@ proc newMarker(isThorough: bool): Marker =
   result = Marker(epoch: epoch, isThorough: isThorough, count: 0, gray: Pile(values: nil, len: 0, room: 0),
     weakValues: @[], weakKeys: @[], weakBoth: @[])
 
+proc forgetKey(n: ptr Node) =
+  ## A removed entry has its key so that a loop can go on behind it, which needs another reference to the key. A short
+  ## string stays: a script can make the same text again and go on with that.
+  if n.kind >= kkStr and (n.kind != kkStr or n.s.s.len > LongText) and not hasMoreRefs(keyOf(n), 2):
+    setKey(n, vLight(0'u))
+
 proc forgetKeys(t: LuaTable) =
-  ## A removed entry has its key so that a loop can go on behind it, which needs another reference to the key.
   for i in 0 ..< nodeCount(t):
     let n = nodeAt(t, i)
-    if n.val.kind == kNil and n.kind >= kkStr and not hasMoreRefs(keyOf(n), 2): setKey(n, vLight(0'u))
+    if n.val.kind == kNil: forgetKey(n)
 
 proc mark(m: var Marker; v: ptr Value) {.nodestroy.} =
   case v.kind
@@ -194,24 +199,24 @@ proc converge(L: State; m: var Marker) =
       inc i
     backwards = not backwards
 
-proc removeNode(t: LuaTable; i: int) =
-  ## The place stays in use, so that searches go on behind it.
-  setKey(nodeAt(t, i), vLight(0'u))
-  nodeAt(t, i).val = vNil()
-
 proc clearValues(m: Marker; list: seq[LuaTable]; first: int) =
   for j in first ..< list.len:
     let t = list[j]
     for i in 0 ..< itemCount(t):
       if isDead(m, itemAt(t, i)[]): itemAt(t, i)[] = vNil()
     for i in 0 ..< nodeCount(t):
-      if isDead(m, nodeAt(t, i).val): removeNode(t, i)
+      let n = nodeAt(t, i)
+      if isDead(m, n.val):
+        n.val = vNil()
+        forgetKey(n)
 
 proc clearKeys(m: Marker; list: seq[LuaTable]) =
   for j in 0 ..< list.len:
     let t = list[j]
     for i in 0 ..< nodeCount(t):
-      if isDead(m, keyOf(nodeAt(t, i))): removeNode(t, i)
+      if isDead(m, keyOf(nodeAt(t, i))):
+        setKey(nodeAt(t, i), vLight(0'u))       # the place stays in use, so that searches go on behind it
+        nodeAt(t, i).val = vNil()
 
 proc takeFinal(L: State; m: Marker) =
   ## Finds the tables to finalize, the youngest first.

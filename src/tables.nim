@@ -17,6 +17,7 @@
 
 import std/syncio
 import value, numbers, files, bytes
+from texts import shortText
 
 const MaxBits = 31              ## log2 of the largest array part
 
@@ -201,7 +202,7 @@ proc getInt*(t: LuaTable; k: int64): Value =
   let p = findInt(t, k)
   result = if p == nil: vNil() else: p[]
 
-proc getStr*(t: LuaTable; k: string): Value = get(t, vStr(k))
+proc getStr*(t: LuaTable; k: string): Value = get(t, shortText(k))
 
 # ---- change ----
 
@@ -399,32 +400,32 @@ proc set*(t: LuaTable; k, v: Value) =
 const
   LongText* = 40          ## not worth sharing between chunks
   FewTexts = 1024
-var texts: LuaTable = nil
+var shared: LuaTable = nil
 var textLimit = FewTexts
 
 proc forgetTexts() =
   ## Keeps the texts that something else refers to.
-  let old = texts
-  texts = newTable()
+  let old = shared
+  shared = newTable()
   var count = 0
   for i in 0 ..< nodeCount(old):
     let n = nodeAt(old, i)
     if n.val.kind == kStr and hasMoreRefs(n.val, 2):
-      set(texts, n.val, n.val)
+      set(shared, n.val, n.val)
       inc count
   textLimit = max(FewTexts, 2 * count)
 
 proc sharedText*(v: Value): Value =
   ## The same text as `v`, a string.
   if v.s.s.len > LongText: return v
-  if texts == nil: texts = newTable()
-  let p = findStr(texts, v.s)
+  if shared == nil: shared = newTable()
+  let p = findStr(shared, v.s)
   if p != nil: return p[]
-  if nodeCount(texts) >= 2 * textLimit: forgetTexts()
-  set(texts, v, v)
+  if nodeCount(shared) >= 2 * textLimit: forgetTexts()
+  set(shared, v, v)
   result = v
 
-proc dropTexts*() = texts = nil
+proc dropTexts*() = shared = nil
 
 proc setStr*(t: LuaTable; k: string; v: Value) = set(t, sharedText(vStr(k)), v)
 

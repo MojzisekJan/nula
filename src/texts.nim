@@ -53,6 +53,10 @@ proc cutText*(p: Text; len: int): Value =
     place.text = newStr(textFrom(p, len))
   result = vStr(place.text)
 
+proc shortText*(s: string): Value =
+  ## For fixed texts that a program asks for again and again.
+  cutText(readRawData(s), s.len)
+
 proc dropCutTexts*() =
   for i in 0 ..< Places:
     places[i].text = nil

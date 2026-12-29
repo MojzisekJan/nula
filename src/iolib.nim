@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, chars, tables, state, vm, baselib, args, files
+import value, numbers, chars, tables, state, vm, baselib, args, files, texts
 
 const
   Input = "_IO_input"
@@ -88,7 +88,7 @@ proc ioType(L: State; base, n: int): int {.nimcall, raises.} =
   checkAny(L, base, n, 1)
   let v = L.stack[base]
   if not isFile(L, v): push(L, vNil())
-  else: push(L, vStr(if v.ud.file.kind == hkClosed: "closed file" else: "file"))
+  else: push(L, shortText(if v.ud.file.kind == hkClosed: "closed file" else: "file"))
   result = 1
 
 proc fileToString(L: State; base, n: int): int {.nimcall, raises.} =

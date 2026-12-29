@@ -949,6 +949,11 @@ static W eq(W a,W b) {
   }
   return NO;
 }
+/* Metamethods never apply to two numbers, nor to two strings in an order. */
+static int numericTag(W x) { return tag(x)==INT || tag(x)==FLOAT; }
+static int comparable(W a,W b) {
+  return (numericTag(a) && numericTag(b)) || (IS(a,STR) && IS(b,STR));
+}
 static W lt(W a,W b) {
   if ((a & b & 1)) return BOOL(a<b);
   if (IS(a,STR) && IS(b,STR)) {
@@ -956,7 +961,7 @@ static W lt(W a,W b) {
     int c=memcmp(S(a)->data,S(b)->data,m<n?m:n);
     return BOOL(c<0 || (!c && m<n));
   }
-  W fn=binaryMeta(a,b,"__lt");
+  W fn=comparable(a,b) ? NIL : binaryMeta(a,b,"__lt");
   if (fn) return BOOL(truth(callMeta(fn,a,b,"__lt")));
   if (tag(a)<INT || tag(a)>FLOAT || tag(b)<INT || tag(b)>FLOAT) {
     char msg[256];
@@ -970,7 +975,7 @@ static W lt(W a,W b) {
   return BOOL(x<y);
 }
 static W le(W a,W b) {
-  W fn=binaryMeta(a,b,"__le");
+  W fn=comparable(a,b) ? NIL : binaryMeta(a,b,"__le");
   if (fn) return BOOL(truth(callMeta(fn,a,b,"__le")));
   if ((IS(a,FLOAT) && B(a)->f!=B(a)->f) || (IS(b,FLOAT) && B(b)->f!=B(b)->f)) return NO;
   if ((tag(a)<INT || tag(a)>FLOAT || tag(b)<INT || tag(b)>FLOAT) &&
@@ -1002,7 +1007,7 @@ static void stringArithmetic(W a,W b,const char *method) {
   }
 }
 static W neg(W x) {
-  W fn=meta(x,"__unm");
+  W fn=numericTag(x) ? NIL : meta(x,"__unm");
   if (fn) return callMeta(fn,x,x,"__unm");
   if (IS(x,STR)) stringArithmetic(x,x,"__unm");
   x=numeric(x);
@@ -1050,10 +1055,12 @@ static W length(W x) {
 }
 #define ARITH(name,op,method) FAST W name(W a,W b) { \
   if (a & b & 1) return integer((a>>1) op (b>>1)); \
-  W fn=binaryMeta(a,b,method); \
-  if (fn) return callMeta(fn,a,b,method); \
-  if (IS(a,STR) || IS(b,STR)) { \
-    stringArithmetic(a,b,method); a=numeric(a); b=numeric(b); \
+  if (!numericTag(a) || !numericTag(b)) { \
+    W fn=binaryMeta(a,b,method); \
+    if (fn) return callMeta(fn,a,b,method); \
+    if (IS(a,STR) || IS(b,STR)) { \
+      stringArithmetic(a,b,method); a=numeric(a); b=numeric(b); \
+    } \
   } \
   if (tag(a)==INT && tag(b)==INT) return integer(unbox(a) op unbox(b)); \
   return real(number(a) op number(b)); }
@@ -1061,14 +1068,12 @@ ARITH(add,+,"__add")
 ARITH(sub,-,"__sub")
 ARITH(mul,*,"__mul")
 static W divide(W a,W b) {
-  W fn=binaryMeta(a,b,"__div");
+  W fn=numericTag(a) && numericTag(b) ? NIL : binaryMeta(a,b,"__div");
   if (fn) return callMeta(fn,a,b,"__div");
   if (IS(a,STR) || IS(b,STR)) stringArithmetic(a,b,"__div");
   return real(number(a)/number(b));
 }
 static W floordiv(W a,W b,int mod) {
-  W fn=binaryMeta(a,b,mod ? "__mod" : "__idiv");
-  if (fn) return callMeta(fn,a,b,mod ? "__mod" : "__idiv");
   W x=asint(a), y=asint(b);
   if (!y) failAt(mod ? "attempt to perform 'n%0'" : "attempt to divide by zero");
   if (y==-1) return integer(mod ? 0 : -x);
@@ -1077,7 +1082,8 @@ static W floordiv(W a,W b,int mod) {
   return integer(mod ? (adjust?r+y:r) : x/y-adjust);
 }
 static W concatAt(W a,W b,W origins,int pos) {
-  W fn=binaryMeta(a,b,"__concat");
+  int plain=(IS(a,STR) || numericTag(a)) && (IS(b,STR) || numericTag(b));
+  W fn=plain ? NIL : binaryMeta(a,b,"__concat");
   if (fn) return callMeta(fn,a,b,"__concat");
   if (tag(a)<0 || tag(a)>STR) operandError("concatenate",a,origins,pos);
   if (tag(b)<0 || tag(b)>STR) operandError("concatenate",b,origins,pos+1);
@@ -1104,7 +1110,6 @@ static W lengthNamed(W x,W origins) {
     operandError("get length of",x,origins,0);
   return length(x);
 }
-static int numericTag(W x) { return tag(x)==INT || tag(x)==FLOAT; }
 static W exactInteger(W x);
 static void checkOperands(W a,W b,W origins,int bits) {
   if (!bits && (IS(a,STR) || IS(b,STR))) return;
@@ -1120,7 +1125,7 @@ static void checkOperands(W a,W b,W origins,int bits) {
 static W power(W,W), band(W,W), bor(W,W), bxor(W,W), shiftLeft(W,W), shiftRight(W,W), bnot(W);
 static inline W dynMod(W,W), dynIdiv(W,W);
 #define NAMED_BINARY(op,method,bits) FAST W op##Named(W a,W b,W origins) { \
-  if (!(a&b&1) && (bits || !numericTag(a) || !numericTag(b))) { \
+  if (!(a&b&1) && (bits ? !exactInteger(a) || !exactInteger(b) : !numericTag(a) || !numericTag(b))) { \
     W fn=binaryMeta(a,b,method); \
     if (fn) return callMeta(fn,a,b,method); \
     checkOperands(a,b,origins,bits); \
@@ -1141,7 +1146,7 @@ NAMED_BINARY(shiftRight,"__shr",1)
 #undef NAMED_BINARY
 static W bnotNamed(W x,W origins) {
   if (!(x&1)) {
-    W fn=meta(x,"__bnot");
+    W fn=exactInteger(x) ? NIL : meta(x,"__bnot");
     if (fn) return callMeta(fn,x,x,"__bnot");
     checkOperands(x,x,origins,1);
   }

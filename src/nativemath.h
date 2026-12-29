@@ -105,14 +105,14 @@ BUILTIN(tonumber) {
 
 /* Arithmetic operators perform string coercion, bitwise operators do not. */
 static W power(W a,W b) {
-  W fn=binaryMeta(a,b,"__pow");
+  W fn=numericTag(a) && numericTag(b) ? NIL : binaryMeta(a,b,"__pow");
   if (fn) return callMeta(fn,a,b,"__pow");
   if (IS(a,STR) || IS(b,STR)) stringArithmetic(a,b,"__pow");
   double base=number(a), exponent=number(b);
   return real(exponent==2.0 ? base*base : pow(base,exponent));
 }
 static W dynamicDivision(W a,W b,int mod) {
-  W fn=binaryMeta(a,b,mod ? "__mod" : "__idiv");
+  W fn=numericTag(a) && numericTag(b) ? NIL : binaryMeta(a,b,mod ? "__mod" : "__idiv");
   if (fn) return callMeta(fn,a,b,mod ? "__mod" : "__idiv");
   if (IS(a,STR) || IS(b,STR)) stringArithmetic(a,b,mod ? "__mod" : "__idiv");
   a=numeric(a);
@@ -141,12 +141,12 @@ static W bitOperand(W x,W a,W b) {
 }
 static W bnot(W x) {
   if (x & 1) return ~x | 1;
-  W fn=meta(x,"__bnot");
+  W fn=exactInteger(x) ? NIL : meta(x,"__bnot");
   return fn ? callMeta(fn,x,x,"__bnot") : integer(~bitOperand(x,x,x));
 }
 #define BITOP(name,op,method) static W name(W a,W b) { \
   if (a & b & 1) return (a op b) | 1; \
-  W fn=binaryMeta(a,b,method); \
+  W fn=exactInteger(a) && exactInteger(b) ? NIL : binaryMeta(a,b,method); \
   if (fn) return callMeta(fn,a,b,method); \
   return integer(bitOperand(a,a,b) op bitOperand(b,a,b)); }
 BITOP(band,&,"__band")
@@ -160,7 +160,7 @@ static W shiftBits(W a,W b,int left) {
     v=(uint64_t)(a>>1);
     count=b>>1;
   } else {
-    W fn=binaryMeta(a,b,left?"__shl":"__shr");
+    W fn=exactInteger(a) && exactInteger(b) ? NIL : binaryMeta(a,b,left?"__shl":"__shr");
     if (fn) return callMeta(fn,a,b,left?"__shl":"__shr");
     v=(uint64_t)bitOperand(a,a,b);
     count=bitOperand(b,a,b);

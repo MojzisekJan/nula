@@ -469,6 +469,30 @@ LUA
 ./memory > actual
 cmp expected actual
 
+# Metamethods of numbers and strings do not replace their own operators.
+cat > plain.lua <<'LUA'
+local function own() return "own" end
+local names = {"add", "sub", "mul", "div", "mod", "pow", "idiv", "unm", "band", "bor", "bxor", "shl", "shr", "bnot",
+  "concat", "len", "lt", "le", "eq"}
+local all = {}
+for _, name in ipairs(names) do all["__" .. name] = own end
+debug.setmetatable(0, all)
+local a, b, big = 7, 2.0, math.maxinteger
+print(a + b, a - b, a * b, a / b, a % b, a ^ b, a // b, -a, -b, a & b, a | b, a ~ b, a << b, a >> b, ~a, ~b)
+print(big + big, big % a, big // a, big & big, -big, a .. b, a < b, a <= b, b >= b, big <= big, big > big)
+print(a & 1.5, ~1.5, 1.5 | a, 1.5 << 1)
+print(pcall(function() return #a, a == b end))
+local text = getmetatable("")
+for _, name in ipairs {"concat", "len", "lt", "le", "eq"} do text["__" .. name] = own end
+local s, t = "x", "y"
+print(s .. t, s .. 1, #s, s < t, s <= t, s == t, s >= t, s .. t .. a .. s)
+print(s < a, s <= a, a < s)
+LUA
+./compiler compile --fast-build plain.lua
+"$ref" plain.lua > expected
+./plain > actual
+cmp expected actual
+
 # The main chunk calls itself and collects garbage there.
 cat > again.lua <<'LUA'
 if ... == "inner" then

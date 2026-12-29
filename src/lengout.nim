@@ -57,6 +57,19 @@ proc reject(g: var Generator; n: SynNode; why: string) {.raises, noreturn.} =
   g.reason = "line " & $n.line & ": " & why
   raise Failure
 
+proc escape(s: string; cLiteral: bool): string =
+  ## A string literal for Leng, or for C code in an (emit).
+  const digits = "0123456789ABCDEF"
+  result = "\""
+  for c in s:
+    if cLiteral or c < ' ' or c in {'"', '\\', '(', ')'} or ord(c) > 126:
+      result.add '\\'
+      if cLiteral: result.add 'x'
+      result.add digits[ord(c) shr 4]
+      result.add digits[ord(c) and 15]
+    else: result.add c
+  result.add '"'
+
 proc node(t: Tree; id: int32): SynNode = t.nodes[int(id)]
 proc local(id: int32): string = "v." & $id
 proc fn(id: int): string = "fn." & $id
@@ -166,15 +179,10 @@ proc expression(g: var Generator; t: Tree; id: int32; depth: int): Operand {.rai
     else:
       result = scalar(tyInt, (if v.i == low(int64): "(sub (i 64) -9223372036854775807 1)" else: $v.i))
   of nString:
-    const hex = "0123456789ABCDEF"
-    var bytes = "\""
     let text = t.literals[int(n.a)].s.s
     for c in text:
       if c == '\0': reject(g, n, "embedded zero in string argument")
-      bytes.add '\\'
-      bytes.add hex[ord(c) shr 4]
-      bytes.add hex[ord(c) and 15]
-    result = scalar(tyString, bytes & "\"")
+    result = scalar(tyString, escape(text, false))
   of nLocal, nUpval:
     let v = location(g, t, n)
     # A later argument or operand may call a function mutating this capture.
@@ -422,20 +430,17 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
       var fmt = ""
       var args = ""
       while arg != 0:
-        if arg != call.b: fmt.add "\\09"
+        if arg != call.b: fmt.add '\t'
         let item = node(t, arg)
         if item.kind == nString:
-          const hex = "0123456789ABCDEF"
           let text = t.literals[int(item.a)].s.s
           for c in text:
             if c == '\0':
               fmt.add "%c"
               args.add " (conv (i 32) 0)"
             else:
-              if c == '%': fmt.add "%"
-              fmt.add '\\'
-              fmt.add hex[ord(c) shr 4]
-              fmt.add hex[ord(c) and 15]
+              if c == '%': fmt.add '%'
+              fmt.add c
         else:
           let itemValue = expression(g, t, arg, 0)
           case itemValue.kind
@@ -457,7 +462,7 @@ proc statements(g: var Generator; t: Tree; first: int32; top: bool; pop = -1): b
             args.add " " & itemValue.code
           else: reject(g, n, "cannot print a closure")
         arg = node(t, arg).next
-      line(g, "(call printInt.0 \"" & fmt & "\\0A\"" & args & ")")
+      line(g, "(call printInt.0 " & escape(fmt & "\n", false) & args & ")")
     else: reject(g, n, "unsupported statement " & $n.kind)
     id = n.next
   g.popTab = outerPop

@@ -84,18 +84,6 @@ proc decl(api: var NativeApi; name: string; arity: int; pointer = -1): string =
   if name != "here":
     api.wrappers.add "static inline W " & name & "(" & params & "){return api->" & name & "(" & args & ");}\n"
 
-proc escape(s: string; cLiteral: bool): string =
-  const digits = "0123456789ABCDEF"
-  result = "\""
-  for c in s:
-    if cLiteral or c < ' ' or c in {'"', '\\', '(', ')'} or ord(c) > 126:
-      result.add '\\'
-      if cLiteral: result.add 'x'
-      result.add digits[ord(c) shr 4]
-      result.add digits[ord(c) and 15]
-    else: result.add c
-  result.add '"'
-
 proc constant(d: var Dynamic; init: string): string =
   result = call("literal", $d.constants)
   d.init.add "constants[" & $d.constants & "]=" & init & ";\n"

@@ -290,6 +290,15 @@ proc parseNumber*(s: string; r: var Value): bool =
 
 # ---- number to text ----
 
+proc writeFloat*(to: ptr UncheckedArray[char]; f: float): int =
+  ## The text of `f`, at most 31 characters. Its length is returned.
+  result = int(cSnprintf(addr to[0], csize_t(32), cstring"%.14g", cdouble(f)))
+  for i in 0 ..< result:
+    if to[i] != '-' and not isDigit(to[i]): return
+  to[result] = decimalPoint()
+  to[result + 1] = '0'
+  result = result + 2
+
 proc formatFloat*(f: float; format: cstring): string =
   var buf {.noinit.}: array[128, char]
   let n = cSnprintf(addr buf[0], csize_t(128), format, cdouble(f))
@@ -297,11 +306,10 @@ proc formatFloat*(f: float; format: cstring): string =
   for i in 0 ..< min(int(n), 127): result.add buf[i]
 
 proc floatToText*(f: float): string =
-  result = formatFloat(f, cstring"%.14g")
-  for c in result:
-    if c != '-' and not isDigit(c): return
-  result.add decimalPoint()
-  result.add '0'
+  var buf {.noinit.}: array[32, char]
+  let n = writeFloat(cast[ptr UncheckedArray[char]](addr buf[0]), f)
+  result = newStringOfCap(n)
+  for i in 0 ..< n: result.add buf[i]
 
 proc numberToText*(v: Value): string =
   if v.kind == kInt: $v.i else: floatToText(v.f)

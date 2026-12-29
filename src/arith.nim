@@ -93,13 +93,12 @@ proc tryOrder*(a, b: Value; strict: bool; r: var bool): bool =
 
 proc canConcat*(v: Value): bool {.inline.} = v.kind == kStr or isNumber(v)
 
-proc addText(s: var string; v: Value) {.inline.} =
-  if v.kind == kStr: s.add v.s.s else: s.add numberToText(v)
+const NumberText = 32           ## room for a number
 
 proc joinedSize*(values: ptr UncheckedArray[Value]; first, count: int): int =
   ## At least the length of the result. All of them are strings or numbers.
   result = 0
-  for i in first ..< first + count: result = result + (if values[i].kind == kStr: values[i].s.s.len else: 24)
+  for i in first ..< first + count: result = result + (if values[i].kind == kStr: values[i].s.s.len else: NumberText)
 
 proc intSize*(i: int64): int =
   ## The length of the text.
@@ -155,6 +154,25 @@ proc joined*(values: ptr UncheckedArray[Value]; first, count, size: int): Value 
   let from0 = cast[ptr UncheckedArray[Value]](addr values[first])
   let exact = textsSize(from0, count)
   if exact >= 0: return joinedTexts(from0, count, exact)
-  var s = newStringOfCap(size)
-  for i in first ..< first + count: addText(s, values[i])
-  result = vStr(s)
+  # The result gets a block of its exact size if the texts fit in the local one.
+  const Short = 512
+  var local {.noinit.}: array[Short, char]
+  var text = ""
+  if size > Short: text = newText(size)
+  let to = if size > Short: beginStore(text, size) else: cast[ptr UncheckedArray[char]](addr local[0])
+  var at = 0
+  for i in 0 ..< count:
+    let place = cast[ptr UncheckedArray[char]](addr to[at])
+    if from0[i].kind == kStr:
+      let n = from0[i].s.s.len
+      copyMem(place, readRawData(from0[i].s.s), n)
+      at = at + n
+    elif from0[i].kind == kInt:
+      let n = intSize(from0[i].i)
+      writeInt(place, from0[i].i, n)
+      at = at + n
+    else: at = at + writeFloat(place, from0[i].f)
+  if size <= Short: return vStr(textFrom(cast[Text](to), at))
+  endStore(text)
+  text.shrink at
+  result = vStr(text)

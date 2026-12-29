@@ -975,8 +975,9 @@ proc statement(p: var Parser): int32 {.raises.} =
     result = jump(p, BreakWord, line)
   of tkGoto:
     next p.x
+    let nameLine = p.x.line
     let id = name(p)
-    result = jump(p, id, line)
+    result = jump(p, id, nameLine)
     p.t.nodes[int(result)].line = int32(p.x.lastLine)
   else:
     if isChar(p.x, ';'): next p.x

@@ -98,7 +98,7 @@ proc compiling =
   var texts = 0
   for i in 0 ..< p.k.len:
     if p.k[i].kind == kStr: inc texts
-  check "one constant for equal texts", texts <= 1
+  check "one constant for equal texts", texts == 1
   check "a line for each instruction", p.lines.len == p.code.len
   check "functions", compiled("return function(a, b) return function(...) end end").protos[0].numParams == 2
   check "messages", messageOf("goto x") == "c:1: no visible label 'x' for <goto> at line 1" and

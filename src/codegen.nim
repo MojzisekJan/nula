@@ -12,11 +12,15 @@ import value, numbers, opcodes, syntax, parser, tables, lexer, bytes
 const
   MaxRegisters = 250
   All = -1                ## as many results as there are
+  NoJump = -1
   LongChain = 16          ## links of a chain of operators or suffixes that are done with nested calls
 
 type
   Jump = object
     pc, label: int
+
+  JumpList = int
+    ## The last one of some jumps that go to the same place, or NoJump. Until then `b` of each has the one before it.
 
   Fn = object
     ## A function that is being generated.
@@ -33,6 +37,7 @@ type
     longTexts: LuaTable  ## equal long strings of a chunk are one object, the short ones are in `sharedText`
     t: Tree
     error: string
+    work: seq[int32]     ## operands that wait, each user takes only what it has added
     depth: int           ## calls of `exprNext` inside each other
     ready: int32         ## the first operand whose value is in the next free register already, or 0
 
@@ -55,8 +60,16 @@ proc here(f: Fn): int {.inline.} = f.p.code.len
 
 proc patch(f: var Fn; at, target: int) = f.p.code[at].b = int32(target - at - 1)
 
-proc patchAll(f: var Fn; list: seq[int]; target: int) =
-  for at in list: patch(f, at, target)
+proc addJump(f: var Fn; list: var JumpList; at: int) =
+  f.p.code[at].b = int32(list)
+  list = at
+
+proc patchAll(f: var Fn; list: JumpList; target: int) =
+  var at = list
+  while at != NoJump:
+    let before = int(f.p.code[at].b)
+    patch(f, at, target)
+    at = before
 
 proc reserve(g: var Gen; f: var Fn; n: int) {.raises.} =
   f.free = f.free + n
@@ -141,7 +154,7 @@ proc endScope(g: Gen; f: var Fn; active: int; line: int; close = true) =
 
 proc exprTo(g: var Gen; f: var Fn; n: int32; t: int) {.raises.}
 proc call(g: var Gen; f: var Fn; n: int32; results: int): int {.raises.}
-proc condJump(g: var Gen; f: var Fn; n: int32; wanted: bool; jumps: var seq[int]) {.raises.}
+proc condJump(g: var Gen; f: var Fn; n: int32; wanted: bool; jumps: var JumpList) {.raises.}
 proc exprNext(g: var Gen; f: var Fn; n: int32): int {.raises, discardable.}
 proc table(g: var Gen; f: var Fn; n: int32; t: int) {.raises.}
 proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.}
@@ -308,23 +321,23 @@ proc arithOp(op: Operator): Op = Op(ord(opAdd) + ord(op))
 
 proc arithmetic(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
   ## A long sum is a deep tree to the left, so this goes down in a loop.
-  var spine: seq[int32] = @[]
+  let bottom = g.work.len
   var left = n
   while isArith(g, left):
-    spine.add left
+    g.work.add left
     left = g.t.nodes[int(left)].a
   let saved = f.free
   let isLate = isConstant(g, left)        # it follows the right operand, whose calls need less stack then
   var acc = if isLate: 0 else: lateOperand(g, f, left)
   var temp = t
-  if t < f.level and spine.len > 1:       # a variable that the rest of the expression may still read
+  if t < f.level and g.work.len > bottom + 1:       # a variable that the rest of the expression may still read
     temp = f.free
     reserve(g, f, 1)
-  while spine.len > 0:
-    let e = g.t.nodes[int(spine.pop())]
+  while g.work.len > bottom:
+    let e = g.t.nodes[int(g.work.pop())]
     let mark = f.free
     var k = 0
-    let dest = if spine.len == 0: t else: temp
+    let dest = if g.work.len == bottom: t else: temp
     if kind(g, e.b) == nNumber and smallConstant(g, f, e.b, k):
       if isLate and e.a == left: acc = exprNext(g, f, left)
       elif e.a == left: loadLate(g, f, left, acc, int(e.line))
@@ -355,7 +368,7 @@ proc concat(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
 proc boolean(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
   ## The value of a comparison.
   let line = int(g.t.nodes[int(n)].at)
-  var yes: seq[int] = @[]
+  var yes = NoJump
   condJump(g, f, n, true, yes)
   emit(f, opLoadFalse, t, 0, 0, line)
   emit(f, opJmp, 0, 1, 0, line)
@@ -385,22 +398,27 @@ proc unary(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
 
 type Logic = object
   ## Jumps out of `and` and `or`.
-  done: seq[int]          ## the value is in the register
-  yes, no: seq[int]       ## the value is true or false
+  done: JumpList          ## the value is in the register
+  yes, no: JumpList       ## the value is true or false
+
+proc pushOperands(g: var Gen; n: int32): int32 =
+  ## The operands of a chain of `and`, or of one of `or`, wait in `work`, the second one on top. The result is the first.
+  let k = kind(g, n)
+  result = n
+  while kind(g, result) == k:
+    g.work.add g.t.nodes[int(result)].b
+    result = g.t.nodes[int(result)].a
 
 proc decide(g: var Gen; f: var Fn; n: int32; wanted: bool; t: int; jumps: var Logic) {.raises.} =
   ## Jumps with the value of `n` if it is true (or false, as wanted), else goes on behind this code.
   let e = g.t.nodes[int(n)]
   if e.kind == (if wanted: nOr else: nAnd):       # each operand alone can decide
-    var rest: seq[int32] = @[]
-    var first = n
-    while kind(g, first) == e.kind:
-      rest.add g.t.nodes[int(first)].b
-      first = g.t.nodes[int(first)].a
+    let bottom = g.work.len
+    let first = pushOperands(g, n)
     decide(g, f, first, wanted, t, jumps)
-    while rest.len > 0: decide(g, f, rest.pop(), wanted, t, jumps)
+    while g.work.len > bottom: decide(g, f, g.work.pop(), wanted, t, jumps)
   elif e.kind == nAnd or e.kind == nOr:
-    var skip: seq[int] = @[]
+    var skip = NoJump
     condJump(g, f, e.a, not wanted, skip)
     decide(g, f, e.b, wanted, t, jumps)
     patchAll(f, skip, here(f))
@@ -408,7 +426,7 @@ proc decide(g: var Gen; f: var Fn; n: int32; wanted: bool; t: int; jumps: var Lo
     if wanted: condJump(g, f, n, true, jumps.yes) else: condJump(g, f, n, false, jumps.no)
   else:
     exprTo(g, f, n, t)
-    jumps.done.add emit(f, opTest, t, 0, (if wanted: 1 else: 0), int(e.at))
+    addJump(f, jumps.done, emit(f, opTest, t, 0, (if wanted: 1 else: 0), int(e.at)))
 
 proc andOr(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
   ## The second operand may still read a variable, so its register gets only the final value.
@@ -419,17 +437,17 @@ proc andOr(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
     dest = f.free
     reserve(g, f, 1)
     f.free = dest                         # needed only until the last operand begins
-  var jumps = Logic(done: @[], yes: @[], no: @[])
+  var jumps = Logic(done: NoJump, yes: NoJump, no: NoJump)
   decide(g, f, e.a, e.kind == nOr, dest, jumps)
   exprTo(g, f, e.b, dest)
-  if jumps.yes.len + jumps.no.len > 0:
-    let hasBoth = jumps.yes.len > 0 and jumps.no.len > 0
+  if jumps.yes != NoJump or jumps.no != NoJump:
+    let hasBoth = jumps.yes != NoJump and jumps.no != NoJump
     emit(f, opJmp, 0, (if hasBoth: 3 else: 1), 0, line)
-    if jumps.no.len > 0:
+    if jumps.no != NoJump:
       patchAll(f, jumps.no, here(f))
       emit(f, opLoadFalse, dest, 0, 0, line)
       if hasBoth: emit(f, opJmp, 0, 1, 0, line)
-    if jumps.yes.len > 0:
+    if jumps.yes != NoJump:
       patchAll(f, jumps.yes, here(f))
       emit(f, opLoadTrue, dest, 0, 0, line)
   patchAll(f, jumps.done, here(f))
@@ -506,35 +524,32 @@ proc compareJump(g: var Gen; f: var Fn; n: int32; wanted: bool): int {.raises.} 
     result = if swapped: emit(f, op, b, 0, a, line) else: emit(f, op, a, 0, b, line)
   f.free = saved
 
-proc condJump(g: var Gen; f: var Fn; n: int32; wanted: bool; jumps: var seq[int]) {.raises.} =
+proc condJump(g: var Gen; f: var Fn; n: int32; wanted: bool; jumps: var JumpList) {.raises.} =
   ## Jumps if the value of `n` is true (or false, as wanted), else goes on behind this code.
   let e = g.t.nodes[int(n)]
   case e.kind
   of nNil, nFalse:
-    if not wanted: jumps.add emit(f, opJmp, 0, 0, 0, int(e.at))
+    if not wanted: addJump(f, jumps, emit(f, opJmp, 0, 0, 0, int(e.at)))
   of nTrue, nNumber, nString:
-    if wanted: jumps.add emit(f, opJmp, 0, 0, 0, int(e.at))
+    if wanted: addJump(f, jumps, emit(f, opJmp, 0, 0, 0, int(e.at)))
   of nAnd, nOr:
     if wanted == (e.kind == nOr):         # each operand alone can decide
-      var rest: seq[int32] = @[]
-      var first = n
-      while kind(g, first) == e.kind:
-        rest.add g.t.nodes[int(first)].b
-        first = g.t.nodes[int(first)].a
+      let bottom = g.work.len
+      let first = pushOperands(g, n)
       condJump(g, f, first, wanted, jumps)
-      while rest.len > 0: condJump(g, f, rest.pop(), wanted, jumps)
+      while g.work.len > bottom: condJump(g, f, g.work.pop(), wanted, jumps)
     else:
-      var skip: seq[int] = @[]
+      var skip = NoJump
       condJump(g, f, e.a, not wanted, skip)
       condJump(g, f, e.b, wanted, jumps)
       patchAll(f, skip, here(f))
   else:
     if e.kind == nUnary and e.op == oNot: condJump(g, f, e.a, not wanted, jumps)
-    elif e.kind == nBinary and e.op >= oEq and e.op <= oGe: jumps.add compareJump(g, f, n, wanted)
+    elif e.kind == nBinary and e.op >= oEq and e.op <= oGe: addJump(f, jumps, compareJump(g, f, n, wanted))
     else:
       let saved = f.free
       let r = operand(g, f, n)
-      jumps.add emit(f, opTest, r, 0, (if wanted: 1 else: 0), int(e.at))
+      addJump(f, jumps, emit(f, opTest, r, 0, (if wanted: 1 else: 0), int(e.at)))
       f.free = saved
 
 # ---- lists, calls and constructors ----
@@ -735,7 +750,7 @@ proc isBreak(g: Gen; f: Fn; n: int32): bool =
   result = e.kind == nGoto and e.b == 1'i32 and e.next == 0 and not closesFrom(g, f, g.t.labels[int(e.a)].active)
 
 proc ifStatement(g: var Gen; f: var Fn; first: int32) {.raises.} =
-  var ends: seq[int] = @[]
+  var ends = NoJump
   var n = first
   while n != 0:
     let e = g.t.nodes[int(n)]
@@ -743,15 +758,17 @@ proc ifStatement(g: var Gen; f: var Fn; first: int32) {.raises.} =
       block0(g, f, e.a, e.last)
       break
     if isBreak(g, f, e.b):
-      var leave: seq[int] = @[]
+      var leave = NoJump
       condJump(g, f, e.a, true, leave)
-      for at in leave: f.jumps.add Jump(pc: at, label: int(g.t.nodes[int(e.b)].a))
+      while leave != NoJump:
+        f.jumps.add Jump(pc: leave, label: int(g.t.nodes[int(e.b)].a))
+        leave = int(f.p.code[leave].b)
       n = e.c
       continue
-    var skip: seq[int] = @[]
+    var skip = NoJump
     condJump(g, f, e.a, false, skip)
     block0(g, f, e.b, e.last)
-    if e.c != 0: ends.add emit(f, opJmp, 0, 0, 0, int(e.last))
+    if e.c != 0: addJump(f, ends, emit(f, opJmp, 0, 0, 0, int(e.last)))
     patchAll(f, skip, here(f))
     n = e.c
   patchAll(f, ends, here(f))
@@ -769,7 +786,7 @@ proc whileLoop(g: var Gen; f: var Fn; e: SynNode) {.raises.} =
   else:
     let condition = here(f)
     patch(f, start, condition)
-    var again: seq[int] = @[]
+    var again = NoJump
     condJump(g, f, e.a, true, again)
     if condition < here(f): f.p.lines[start] = f.p.lines[condition]
     patchAll(f, again, body)
@@ -785,7 +802,7 @@ proc repeatLoop(g: var Gen; f: var Fn; e: SynNode) {.raises.} =
     let at = emit(f, opTest, r, 0, 0, int(e.line))
     patch(f, at, start)
   else:
-    var again: seq[int] = @[]
+    var again = NoJump
     condJump(g, f, e.b, false, again)
     patchAll(f, again, start)
   endScope(g, f, active, int(e.line), close = false)
@@ -921,7 +938,7 @@ proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
 
 proc compile*(src: sink string; source: string; error: var string): Proto {.raises.} =
   ## The prototype of a chunk. `error` gets the message before SyntaxError is raised.
-  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", depth: 0, ready: 0)
+  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", work: @[], depth: 0, ready: 0)
   if not hasMemory(g.t.nodes.len * 64):     # instructions, lines and constants
     error = "not enough memory"
     raise SyntaxError

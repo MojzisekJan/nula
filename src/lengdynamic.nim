@@ -389,6 +389,19 @@ proc indexOrigin(d: var Dynamic; t: Tree; id: int32): string =
   if label.len == 0: return "0"
   result = strConst(d,label)
 
+proc applied(d: var Dynamic; t: Tree; id: int32; op, operands: string): string {.raises.} =
+  ## Call the helper of an operator. It gets the names of the operands for its messages.
+  let n = node(t,id)
+  emitLine(d,call("here",$d.unit & " " & $n.line))
+  steps(d)
+  if n.op notin {oEq,oNe,oLe,oLt,oGe,oGt,oNot}:
+    let left = origin(d,t,n.a)
+    let right = if n.kind == nBinary: origin(d,t,n.b) else: ""
+    if left.len+right.len>0:
+      let names = strConst(d,left & "\0" & right)
+      return temp(d,call(op & "Named",operands & " " & names))
+  result = temp(d, call(op,operands))
+
 proc chain(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   var cursor = id
   var count = 1
@@ -417,9 +430,35 @@ proc chain(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
     let names = strConst(d,labels)
     result = temp(d,call("catListNamed",$count & " " & addrAt(start) & " " & names))
 
+proc inChain(n: SynNode): bool =
+  n.kind in {nAnd, nOr} or (n.kind == nBinary and n.op != oConcat)
+
+proc operation(d: var Dynamic; t: Tree; id: int32; depth: int; first: string): string {.raises.} =
+  ## An operator with two operands. `first` is the value of the left one if the code for it is written already.
+  let n = node(t, id)
+  if n.kind in {nAnd, nOr}:
+    let x = if first.len > 0: first else: expr(d, t, n.a, depth+1)
+    result = temp(d, x)
+    if node(t,n.a).kind notin {nAnd,nOr}: steps(d)
+    var cond = testValue(result)
+    if n.kind == nOr: cond = "(not " & cond & ")"
+    emitLine(d, "(if (elif " & cond & " (stmts")
+    let y = expr(d, t, n.b, depth+1)
+    copyStep(d,node(t,n.b))
+    assign(d, result, y)
+    emitLine(d, ")))")
+    return
+  var a = if first.len > 0: first else: operand(d,t,n.a,depth+1)
+  let keep = node(t,n.a).kind notin {nLocal,nNumber,nString,nTrue,nFalse,nNil}
+  if keep: inc d.held
+  let b = expr(d, t, n.b, depth+1)
+  if keep: dec d.held
+  a.add " " & b
+  result = applied(d,t,id,binaryName(n.op),a)
+
 proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   let n = node(t, id)
-  if depth > 200: unsupported(d, n, "expression nesting limit")
+  if depth > 1000: unsupported(d, n, "expression nesting limit")
   case n.kind
   of nTrue: result = "6"
   of nFalse: result = "2"
@@ -438,18 +477,17 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
     if not envRef(t,d.fn,int(n.a)): steps(d)
     result = temp(d, call("getcell", call("env", "self.0 " & $n.a)))
   of nParen: result = expr(d, t, n.a, depth+1)
-  of nAnd, nOr:
-    let x = expr(d, t, n.a, depth+1)
-    result = temp(d, x)
-    if node(t,n.a).kind notin {nAnd,nOr}: steps(d)
-    var cond = testValue(result)
-    if n.kind == nOr: cond = "(not " & cond & ")"
-    emitLine(d, "(if (elif " & cond & " (stmts")
-    let y = expr(d, t, n.b, depth+1)
-    copyStep(d,node(t,n.b))
-    assign(d, result, y)
-    emitLine(d, ")))")
-  of nUnary, nBinary:
+  of nAnd, nOr, nUnary, nBinary:
+    if inChain(n):
+      # The parser reads a + b + c + ... in a loop, so the length of such a chain has no limit.
+      var above: seq[int32] = @[]
+      var at = id
+      while inChain(node(t,node(t,at).a)):
+        above.add at
+        at = node(t,at).a
+      result = operation(d,t,at,depth,"")
+      while above.len > 0: result = operation(d,t,above.pop(),depth,result)
+      return
     if n.op == oConcat:
       let left = node(t,n.a)
       let right = node(t,n.b)
@@ -465,23 +503,13 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
       copyStep(d,node(t,n.a))
       copyStep(d,node(t,n.b))
     if op.len == 0: unsupported(d, n, "unsupported dynamic operator " & $n.op)
-    var a = if n.kind == nBinary and n.op != oConcat: operand(d,t,n.a,depth+1)
-            else: expr(d,t,n.a,depth+1)
+    var a = expr(d,t,n.a,depth+1)
     if n.kind == nBinary:
-      let keep = n.op == oConcat or node(t,n.a).kind notin {nLocal,nNumber,nString,nTrue,nFalse,nNil}
-      if keep: inc d.held
+      inc d.held
       let b = expr(d, t, n.b, depth+1)
-      if keep: dec d.held
+      dec d.held
       a.add " " & b
-    emitLine(d,call("here",$d.unit & " " & $n.line))
-    steps(d)
-    if n.op notin {oEq,oNe,oLe,oLt,oGe,oGt,oNot}:
-      let left = origin(d,t,n.a)
-      let right = if n.kind == nBinary: origin(d,t,n.b) else: ""
-      if left.len+right.len>0:
-        let names = strConst(d,left & "\0" & right)
-        return temp(d,call(op & "Named",a & " " & names))
-    result = temp(d, call(op,a))
+    result = applied(d,t,id,op,a)
   of nFunction:
     steps(d)
     let f = t.functions[int(n.a)]

@@ -108,7 +108,7 @@ proc mainThread =
   check "main thread", runs("X = coroutine.running() Y = { X } Y[2] = Y")
 
 type Knot = ref object
-  other: Knot
+  other: nil Knot
   data: array[16, int]
 
 proc makeCycles =

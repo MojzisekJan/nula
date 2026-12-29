@@ -345,6 +345,20 @@ cmp expected actual
 reject ./compiler compile -I
 reject ./compiler compile --static-only native.lua -o staticnative
 
+# Chains of operators and nested parentheses.
+{
+  echo 'local a, f = 1, false'
+  printf 'print(a'; for i in $(seq 1000); do printf ' + a'; done; echo ')'
+  printf 'print(f'; for i in $(seq 1000); do printf ' or f'; done; echo ' or a - 3 * a < 2)'
+  printf 'print(1'; for i in $(seq 90); do printf ' + (a'; done
+  for i in $(seq 90); do printf ')'; done; echo ')'
+  echo 'print(math.type(a))'
+} > long.lua
+./compiler compile --fast-build long.lua
+"$ref" long.lua > expected
+./long > actual
+cmp expected actual
+
 # debug.getupvalue gives access to the table of globals.
 cat > globals.lua <<'LUA'
 local _, env = debug.getupvalue(function() return print end, 1)

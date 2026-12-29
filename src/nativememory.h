@@ -181,8 +181,11 @@ static void finalize(int all) {
   sourcePath=path;
   free(pending);
 }
+/* The locals of the first activation of the main chunk. A second one,
+ * started through the debug library, does not know the other roots. */
+static W *mainLocals;
 static W safeCollect(W count,W *locals) {
-  if (!gcPending || inFinalizer) return NIL;
+  if (!gcPending || inFinalizer || locals!=mainLocals) return NIL;
   gcPending=0;
   suspended=weakKeys=weakValues=0;
   mark(library); markExtra();
@@ -269,4 +272,8 @@ static W initLocals(W n,W *p) {
   memset(p,0,n*sizeof(W));
 #endif
   return NIL;
+}
+static W initMain(W n,W *p) {
+  if (!mainLocals) mainLocals=p;
+  return initLocals(n,p);
 }

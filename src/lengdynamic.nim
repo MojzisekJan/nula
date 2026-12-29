@@ -998,7 +998,8 @@ proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, dire
     bodies.add " (proc :body." & id & " (params (param :self.0 . (i 64)) (param :argc.0 . (i 64))" &
       " (param :argv.0 . (ptr (i 64)))) (i 64) (pragmas (exportc \"" & name & "\")) (stmts\n" &
       "  (var :slots.0 . " & frame & " .)\n  (var :base.0 . (i 64) (call scopeDepth.0))\n"
-    if d.tracing or (i == 0 and d.unit == 0): bodies.add "  " & call("initLocals",$d.frameSize & " " & addrAt(0)) & "\n"
+    let isMain = i == 0 and d.unit == 0
+    if d.tracing or isMain: bodies.add "  " & call((if isMain: "initMain" else: "initLocals"),$d.frameSize & " " & addrAt(0)) & "\n"
     if d.direct[i]:
       bodies.add "  (var :pc.0 . (i 64) " & call("restoreAt",$d.frameSize & " " & addrAt(0)) & ")\n" & d.dispatch
     bodies.add d.code & "  (ret (call none.0))))\n"
@@ -1053,7 +1054,7 @@ proc imports(api: var NativeApi): string =
   result.add decl(api,"catList",2,1) & decl(api,"appendPrivate",2)
   result.add decl(api,"pauseAt",3,2) & decl(api,"restoreAt",2,1)
   result.add decl(api,"arg",3,2) & decl(api,"invoke",4,2) & decl(api,"invokeNamed",6,2) & decl(api,"tailCall",6,2) & decl(api,"rest",3,2) & decl(api,"give",3,1) &
-    decl(api,"invokeAt",7,2) & decl(api,"collect",2,1) & decl(api,"safeCollect",2,1) & decl(api,"initLocals",2,1) & decl(api,"debugLocals",2,1)
+    decl(api,"invokeAt",7,2) & decl(api,"collect",2,1) & decl(api,"safeCollect",2,1) & decl(api,"initLocals",2,1) & decl(api,"initMain",2,1) & decl(api,"debugLocals",2,1)
 
 proc newDynamic(): Dynamic =
   result = Dynamic(buffers: @[], dispatch: "", metadata: "", details: "", lines: "", tail: 0, direct: @[], interned: initTable[string, int](), code: "", init: "", reason: "",

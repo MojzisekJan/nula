@@ -410,6 +410,24 @@ cmp expected actual
 ./long > actual
 cmp expected actual
 
+# The main chunk calls itself and collects garbage there.
+cat > again.lua <<'LUA'
+if ... == "inner" then
+  for i = 1, 200000 do local t = {i} t[2] = "x" .. i end
+  collectgarbage()
+  return
+end
+local keep = {"keep" .. math.type(1), {1, 2, 3}}
+debug.getinfo(1, "f").func("inner")
+local other = {}
+for i = 1, 200 do other[i] = {"junk" .. i, {9, 9, 9}} end
+print(keep[1], keep[2][1], keep[2][3], #keep)
+LUA
+./compiler compile --fast-build again.lua
+"$ref" again.lua > expected
+./again > actual
+cmp expected actual
+
 # debug.getupvalue gives access to the table of globals.
 cat > globals.lua <<'LUA'
 local _, env = debug.getupvalue(function() return print end, 1)

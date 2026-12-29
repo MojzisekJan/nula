@@ -30,3 +30,11 @@ local x <close> = setmetatable({}, {__close = function() print("closed") end})
 setmetatable({}, {__gc = function() print("finalizer") end})
 io.write("last line")
 os.exit(7, true)
+-- os.time writes the fields as an assignment does
+do
+  local names = {}
+  local fields = {year = 2024, month = 14, day = 1, hour = 12}
+  local t = setmetatable({}, {__index = fields, __newindex = function(_, k, v) names[#names + 1] = k .. "=" .. tostring(v) end})
+  print(os.time(t) == os.time(fields), next(t), table.concat(names, " "))
+  print(pcall(os.time, setmetatable({year = 2024, month = 1, day = 1}, {__newindex = function(_, k) error("no " .. k, 0) end})))
+end

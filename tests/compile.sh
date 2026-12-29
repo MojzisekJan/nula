@@ -345,6 +345,28 @@ cmp expected actual
 reject ./compiler compile -I
 reject ./compiler compile --static-only native.lua -o staticnative
 
+# Other functions in the place of those of the coroutine library.
+cat > replaced.lua <<'LUA'
+local old, wrap = coroutine.yield, coroutine.wrap
+coroutine.yield = function(...) return old("mine", ...) end
+local co = coroutine.wrap(function(a)
+  for i = 1, 2 do local x = coroutine.yield(i + a) print("got", x) end
+end)
+print(co(10))
+print(co("x"))
+print(co("y"))
+coroutine.yield = function(...) print("no pause", ...) return 5 end
+coroutine.wrap(function() local x = coroutine.yield(1) print(x) end)()
+coroutine.wrap = function(f) return f end
+coroutine.wrap(function() local x = coroutine.yield(2) print(x) end)()
+coroutine.yield = old
+print(pcall(coroutine.wrap(function() coroutine.yield(3) end)))
+LUA
+./compiler compile replaced.lua
+"$ref" replaced.lua > expected
+./replaced > actual
+cmp expected actual
+
 # Chains of operators and nested parentheses.
 {
   echo 'local a, f = 1, false'

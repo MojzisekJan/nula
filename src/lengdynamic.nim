@@ -276,10 +276,18 @@ proc resumable(t: Tree; fn: int; first: int32; allowYield: bool; depth: int): bo
   result = true
 
 proc suspend(d: var Dynamic; t: Tree; id: int32) {.raises.} =
-  let a = args(d,t,node(t,id).b,0)
+  let n = node(t,id)
   let label = "resume." & $id
+  let fn = expr(d,t,n.a,0)
+  inc d.held
+  let a = args(d,t,n.b,0)
+  dec d.held
+  # The program can replace coroutine.yield, or call the function without a coroutine of its own.
+  emitLine(d,"(if (elif (neq " & call("pauses","self.0 " & fn) & " 0) (stmts")
   emitLine(d,call("give",actuals(a)))
-  emitLine(d,"(ret " & call("pauseAt",$id & " " & $d.frameSize & " " & addrAt(0)) & ")")
+  emitLine(d,"(ret " & call("pauseAt",$id & " " & $d.frameSize & " " & addrAt(0)) & "))))")
+  emitLine(d,call("here",$d.unit & " " & $n.line))
+  discard temp(d,namedCall(d,t,n,fn & " " & actuals(a),false))
   emitLine(d,"(lab :" & label & ")")
   d.dispatch.add "  (if (elif (eq pc.0 " & $id & ") (stmts (jmp " & label & "))))\n"
 
@@ -1045,7 +1053,7 @@ proc imports(api: var NativeApi): string =
   for name in ["hookSteps","getcell","cell","integer","asint","loopHook","truth","literal","resultAt","neg","lnot","length","bnot","positiveLimit","forNext","leaveScope","returnClosed"]:
     result.add decl(api,name,1)
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","eq","lt","le","ne","gt","ge",
-               "env","setcell","makeFn","get","sizedTable","constructed","appendResults","here","power","band","bor","bxor","shiftLeft","shiftRight","deferClose"]: result.add decl(api,name,2)
+               "env","pauses","setcell","makeFn","get","sizedTable","constructed","appendResults","here","power","band","bor","bxor","shiftLeft","shiftRight","deferClose"]: result.add decl(api,name,2)
   for name in ["capture","put","putraw","forStart","forRemaining"]: result.add decl(api,name,3)
   for name in ["neg","length","bnot"]: result.add decl(api,name & "Named",2)
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","get",

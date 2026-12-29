@@ -44,6 +44,7 @@ static void releaseStack(Fiber *f) {
 /* The statically allocated main thread is always a live weak key. */
 static Fiber mainThread={.h={.type=THREAD,.marked=1},.running=1};
 static W runningThread(void) { return current ? V(current) : V(&mainThread); }
+BUILTIN(yield);
 /* A resumable Leng procedure stores its locals at each yield. Its next
  * call restores that frame, then jumps to the label following the yield. */
 static W pauseAt(W label,W count,W *locals) {
@@ -58,9 +59,13 @@ static W pauseAt(W label,W count,W *locals) {
   memcpy(f->args,locals,count*sizeof(W));
   return resultAt(0);
 }
+static W pauses(W self,W fn) {
+  Fiber *f=current;
+  return f && f->direct && f->body==self && IS(fn,FN) && F(fn)->fn==d_yield;
+}
 static W restoreAt(W count,W *locals) {
   Fiber *f=current;
-  if (!f || !f->direct) fail("expected coroutine");
+  if (!f || !f->direct) return 0;
   W label=f->pc;
   if (label) memcpy(locals,f->args,count*sizeof(W));
   f->pc=0;
@@ -203,7 +208,9 @@ BUILTIN(create) {
   if (!IS(A(0),FN)) expected("coroutine.create",1,"function",n,a);
   W x=allocobj(THREAD,sizeof(Fiber));
   PTR(Fiber,x)->body=a[0];
-  PTR(Fiber,x)->direct=F(a[0])->direct;
+  /* A replacement of coroutine.yield can only suspend a native stack. */
+  W yield=lookup(lookup(library,"coroutine"),"yield");
+  PTR(Fiber,x)->direct=F(a[0])->direct && IS(yield,FN) && F(yield)->fn==d_yield;
   return one(x);
 }
 BUILTIN(resume) {

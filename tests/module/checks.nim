@@ -89,7 +89,7 @@ proc values =
   check "seen by Lua", lua.run("assert(t.name == 'heron' and #t == 100) t.name = nil")
   check "changed by Lua", t["name"].isNil and t["name"]["more"].isNil
   check "conversions", toLua(2.0).toInt == 2 and toLua(2.5).toInt(-1) == -1 and toLua("2").toInt(-1) == -1 and
-    toLua(3).toFloat == 3.0 and not vNil().toBool and toLua(0).toBool
+    toLua(18014398509481984.0).toInt == 18014398509481984 and toLua(1.0e19).toInt(-1) == -1 and toLua(3).toFloat == 3.0 and not vNil().toBool and toLua(0).toBool
   check "many results", lua.callAll(lua["string"]["byte"], [toLua("abcd"), toLua(1), toLua(-1)]).len == 4
   lua.close()
 

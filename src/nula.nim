@@ -7,7 +7,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, tables, state, vm, args, chunks
+import value, numbers, tables, state, vm, args, chunks
 import baselib, packlib, corolib, tablib, iolib, oslib, strlib, mathlib, utf8lib, debuglib
 
 export Value, Kind, State, NativeFn, push, vNil
@@ -37,9 +37,9 @@ proc toInt*(v: Value; default = 0): int =
   ## An integer, or a float without a fraction. Anything else gives the default.
   result = default
   if v.kind == kInt: result = int(v.i)
-  elif v.kind == kFloat and v.f >= -9007199254740992.0 and v.f <= 9007199254740992.0:
-    let whole = int(v.f)
-    if float(whole) == v.f: result = whole
+  elif v.kind == kFloat:
+    var whole = 0'i64
+    if floatToInt(v.f, whole): result = int(whole)
 
 proc toFloat*(v: Value; default = 0.0): float =
   if v.kind == kFloat: v.f

@@ -909,7 +909,7 @@ proc statements(g: var Gen; f: var Fn; first: int32) {.raises.} =
 # ---- functions ----
 
 proc function(g: var Gen; index: int): Proto {.raises.} =
-  let d = g.t.functions[index]
+  let d = addr g.t.functions[index]
   result = Proto(code: @[], lines: @[], k: @[], protos: @[], upvals: @[], locVars: @[], numParams: d.numParams,
                  maxStack: 2, isVararg: d.isVararg, source: g.t.source, lineDefined: d.line, lastLine: d.lastLine)
   var f = Fn(p: result, index: index, free: 0, level: 0, active: @[], debugIndex: @[], jumps: @[],

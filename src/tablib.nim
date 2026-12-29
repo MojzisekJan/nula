@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, arith, tables, state, vm, args
+import value, numbers, arith, tables, state, vm, args, texts
 
 const MaxCount = 0x7FFFFFFF'i64
 
@@ -110,7 +110,7 @@ proc tabConcat(L: State; base, n: int): int {.nimcall, raises.} =
   let last = optionalInt(L, base, n, 4, size)
   let length = joinedLength(t, i, last, sep.len)
   checkMemory(L, length)
-  var s = newStringOfCap(length)
+  var s = if length > 0: newStringOfCap(length) else: takeScratch()
   var next = length
   while i < last:
     addItem(L, s, t, i)
@@ -118,7 +118,7 @@ proc tabConcat(L: State; base, n: int): int {.nimcall, raises.} =
     checkGrowth(L, s.len, next)
     inc i
   if i == last: addItem(L, s, t, i)
-  push(L, vStr(s))
+  push(L, (if length > 0: vStr(s) else: finished(s)))
   result = 1
 
 proc tabPack(L: State; base, n: int): int {.nimcall, raises.} =

@@ -70,6 +70,8 @@ bin/sieve
 - Garbage is freed as soon as nothing refers to it. A collection only looks for cycles, so the modes and most parameters of
   `collectgarbage` have no effect.
 - `string.dump` has its own format.
+- With `os.setlocale` only the decimal point of numbers changes. Texts are compared by their bytes, and `string.upper`,
+  `string.lower` and the classes of patterns know the letters of ASCII only.
 - Very deep recursion stops at another depth or with another message, and a stack traceback can differ in details.
 
 ## Tests

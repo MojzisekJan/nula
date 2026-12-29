@@ -22,3 +22,11 @@ print(('abc'):gsub('%w', {a = 1, b = false, c = 'z'}),
 for a, b, c in function(s, c) if c < 3 then return c + 1, s end end, 'state', 0 do print(a, b, c) end
 for a, b in setmetatable({}, {__call = function(_, s, c) if c < 2 then return c + 1 end end}), 0, 0 do print(a, b) end
 for p, c in utf8.codes('a\u{20AC}b') do print(p, c) end
+-- hexadecimal floats with more bits than a float has: to the nearest one, and half to the even one
+for _, s in ipairs {"0x1.00000000000008p0", "0x1.000000000000080000000000000000001p0", "0x1.00000000000007ffffffffffffffp0", "0x1.00000000000018p0",
+    "0x1.fffffffffffff8p0", "0x1fffffffffffffffffffffff.p0", "0x.00000000000000000000000000001p0", "0x20000000000001.p0", "0x20000000000003.p0",
+    "0x1.8p-1074", "0x0.8p-1074", "0x0.80000000000001p-1074", "0x1.fffffffffffffp1023", "0x1.fffffffffffff8p1023", "0x1p99999999999", "0x1p-99999999999",
+    "0xA.8", "-0x.1p4", "0x1P+3", " 0x1.8p1 ", "0x.p1", "0x1p", "0x1p+", "0x1.8q", "0x1p1.5"} do
+  local v = tonumber(s)
+  print(s, v and ("%a"):format(v), v == (load("return " .. s) or function() end)())
+end

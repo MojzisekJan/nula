@@ -24,3 +24,10 @@ for _, n in ipairs {1, 15, 16, 17, 31, 32, 33, 34, 48, 49, 50, 1000} do
 end
 print(pcall(load("local a = {} return a" .. (".b"):rep(40))))
 print(pcall(load("local a = 1 return a" .. (" == a"):rep(40) .. " < 2")))
+-- chains inside the arguments of chains
+do
+  local parts, last = {}, {}
+  for i = 1, 150 do parts[i] = "return_self" .. ("()"):rep(14) .. "(" last[i] = ")" end
+  local env = {} env.return_self = function(x) return x or env.return_self end
+  print(load("return " .. table.concat(parts) .. "7" .. table.concat(last), "=c", "t", env)())
+end

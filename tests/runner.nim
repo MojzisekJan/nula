@@ -73,6 +73,13 @@ proc hasRun(code: int): bool =
   ## Not when `timeout` has stopped the program or could not start it.
   code notin [124, 125, 126, 127, 137]
 
+proc isUncaught(script: string): bool =
+  ## May the script end with an error? Only the name says it, else an error by accident would look like a success.
+  var dir = ""
+  var name = ""
+  splitPath(script, dir, name)
+  result = substr(name, 0, 7) == "uncaught"
+
 proc report(what, a, b: string): bool =
   result = a == b
   if not result: echo "  different " & what & "\n" & firstDifference(a, b)
@@ -97,6 +104,9 @@ proc main(): int {.raises.} =
       good = false
     if not hasRun(expected.code) or not hasRun(got.code):
       echo "  did not run to its end, exit codes " & $expected.code & " and " & $got.code
+      good = false
+    if expected.code == 1 and not isUncaught(args[i]):
+      echo "  stopped with an error in both programs"
       good = false
     echo (if good: "ok      " else: "FAILED  ") & args[i]
     if not good: inc failures

@@ -435,6 +435,20 @@ proc reserveItems*(t: LuaTable; n: int) =
     let fields = nodeCount(t)
     resize(t, n, fields)
 
+proc shiftUp*(t: LuaTable; first, last: int) =
+  ## t[first + 1 .. last] = t[first .. last - 1], all in the array part. Then t[first] is nil.
+  if first >= last: return
+  setNil(itemAt(t, last - 1))
+  moveMem(itemAt(t, first), itemAt(t, first - 1), (last - first) * sizeof(Value))
+  forget(itemAt(t, first - 1))
+
+proc shiftDown*(t: LuaTable; first, last: int) =
+  ## t[first .. last - 1] = t[first + 1 .. last], all in the array part. Then t[last] is nil.
+  if first >= last: return
+  setNil(itemAt(t, first - 1))
+  moveMem(itemAt(t, first - 1), itemAt(t, first), (last - first) * sizeof(Value))
+  forget(itemAt(t, last - 1))
+
 # ---- length and traversal ----
 
 proc isPowerOf2(n: int): bool {.inline.} = (n and (n - 1)) == 0

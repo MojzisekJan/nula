@@ -24,6 +24,10 @@ proc item(L: State; t: Value; i: int64): Value {.raises.} =
 proc setItem(L: State; t: Value; i: int64; v: Value) {.raises.} =
   if t.kind == kTable and t.t.meta == nil: insertInt(L, t.t, i, v) else: setIndex(L, t, vInt(i), v)
 
+proc hasOnlyItems(t: Value; first, last: int64): bool =
+  ## Are these all in the array part of a table without a metatable?
+  t.kind == kTable and t.t.meta == nil and first >= 1 and last <= int64(itemCount(t.t))
+
 proc below(a, b: int64): bool {.inline.} = cast[uint64](a) < cast[uint64](b)
 
 proc tabInsert(L: State; base, n: int): int {.nimcall, raises.} =
@@ -40,6 +44,12 @@ proc tabInsert(L: State; base, n: int): int {.nimcall, raises.} =
     pos = checkInt(L, base, n, 2)
     if not below(pos - 1, e): argError(L, 2, "position out of bounds")
     var i = e
+    if i > pos:
+      setItem(L, t, i, item(L, t, i - 1))
+      dec i
+      if hasOnlyItems(t, pos, i):
+        shiftUp(t.t, int(pos), int(i))
+        i = pos
     while i > pos:
       setItem(L, t, i, item(L, t, i - 1))
       dec i
@@ -54,11 +64,23 @@ proc tabRemove(L: State; base, n: int): int {.nimcall, raises.} =
   var pos = optionalInt(L, base, n, 2, size)
   if pos != size and below(size, pos - 1): argError(L, 2, "position out of bounds")
   push(L, item(L, t, pos))
+  if pos < size and hasOnlyItems(t, pos, size):
+    shiftDown(t.t, int(pos), int(size))
+    pos = size
   while pos < size:
     setItem(L, t, pos, item(L, t, pos + 1))
     inc pos
   setItem(L, t, pos, vNil())
   result = 1
+
+proc copyItems(a, b: LuaTable; first, to, count: int) =
+  ## Both ranges are in the array parts.
+  let isUp = a == b and to > first
+  for i in 0 ..< count:
+    let k = if isUp: count - 1 - i else: i
+    let v = itemAt(a, first - 1 + k)
+    noteItem(b, v.kind)
+    copyValue(itemAt(b, to - 1 + k), v)
 
 proc tabMove(L: State; base, n: int): int {.nimcall, raises.} =
   let first = checkInt(L, base, n, 2)
@@ -73,7 +95,8 @@ proc tabMove(L: State; base, n: int): int {.nimcall, raises.} =
     if first <= 0 and last >= high(int64) + first: argError(L, 3, "too many elements to move")
     let count = last - first + 1
     if to > high(int64) - count + 1: argError(L, 4, "destination wrap around")
-    if to > last or to <= first or (target != 1 and not isEqual(L, a, b)):
+    if hasOnlyItems(a, first, last) and hasOnlyItems(b, to, to + count - 1): copyItems(a.t, b.t, int(first), int(to), int(count))
+    elif to > last or to <= first or (target != 1 and not isEqual(L, a, b)):
       for i in 0'i64 ..< count: setItem(L, b, to + i, item(L, a, first + i))
     else:
       for i in countdown(count - 1, 0'i64): setItem(L, b, to + i, item(L, a, first + i))

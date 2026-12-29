@@ -15,6 +15,10 @@ proc check(name: string; ok: bool) =
 
 # ---- lexer ----
 
+proc repeated(s: string; count: int): string =
+  result = ""
+  for i in 1 .. count: result.add s
+
 proc tokens(source: string): string =
   ## Every token with its line, or the message of the error.
   result = ""
@@ -23,9 +27,9 @@ proc tokens(source: string): string =
     next x
     while x.tok.kind != tkEos:
       result.add (case x.tok.kind
-        of tkNumber: numberToText(x.tok.num)
-        of tkString: "<" & x.tok.text & ">"
-        of tkName: x.tok.text
+        of tkNumber: numberToText(x.tok.val)
+        of tkString: "<" & textOf(x, x.tok) & ">"
+        of tkName: textOf(x, x.tok)
         else: tokenText(x.tok.kind, x.tok.c))
       result.add ":" & $x.line & " "
       next x
@@ -40,17 +44,26 @@ proc lexing =
   check "long text", tokens("[[\nx\r\ny]] [=[]]]=]") == "<x\ny>:3 <]]>:3 "
   check "unfinished", tokens("x 'abc\n'") == "x:1 chunk:1: unfinished string near ''abc'"
   check "strange character", tokens("\1") == "'<\\1>':1 "
-  var x = initLexer("a b c", "chunk")
+  var x = initLexer("a = c", "chunk")
   var ahead = ""
   try:
     next x
-    ahead = peek(x).text
+    if isNextChar(x, '=') and not isNextChar(x, '-'): ahead = textOf(x, x.tok)
     next x
-    ahead.add x.tok.text
+    ahead.add x.tok.c
     next x
-    ahead.add x.tok.text
+    ahead.add textOf(x, x.tok)
   except: ahead = "error"
-  check "one token ahead", ahead == "bbc"
+  check "one token ahead", ahead == "a=c"
+  var words = initLexer("a 'b' a b 'a' " & "x".repeated(41) & " '" & "x".repeated(41) & "'", "chunk")
+  var places: seq[int32] = @[]
+  try:
+    next words
+    while words.tok.kind != tkEos:
+      places.add words.tok.word
+      next words
+  except: discard
+  check "equal words", places == @[0'i32, 1'i32, 0'i32, 1'i32, 0'i32, 2'i32, NoWord]
   check "name of a chunk", chunkId("=stdin") == "stdin" and chunkId("@a.lua") == "a.lua" and chunkId("x = 1\ny") == "[string \"x = 1...\"]"
 
 # ---- parser and code ----

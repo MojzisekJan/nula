@@ -9,6 +9,7 @@ const
   MaxLevels = 198         ## nesting of statements and expressions, 200 calls in the original
   MaxUpvalues = 255
   UnaryPriority = 12
+  BreakWord = -2'i32      ## the name of the label behind a loop
 
 type
   Block = object
@@ -17,8 +18,7 @@ type
     firstGoto: int        ## start in Scope.pending
 
   Goto = object
-    node: int32
-    name: string
+    node, word: int32
     line: int
     active: int           ## active variables, corrected when a block ends
 
@@ -36,6 +36,8 @@ type
     scopes: seq[Scope]
     nextCheck: int        ## the number of nodes when the memory is checked again
     level: int
+    env: int32            ## the word `_ENV`
+    forFunctions: bool    ## fills `Function.outerConstants`
 
   List = object
     ## Nodes linked by `next`.
@@ -55,6 +57,22 @@ proc operation(p: var Parser; kind: NodeKind; op: Operator; line: int; a, b: int
 proc literal(p: var Parser; kind: NodeKind; v: Value): int32 =
   p.t.literals.add v
   result = node(p, kind, p.x.line, int32(p.t.literals.len - 1))
+
+proc wordLiteral(p: var Parser; word: int32): int32 =
+  ## All constants with the same short text are one literal.
+  var place = p.x.words[int(word)].literal
+  if place < 0:
+    place = int32(p.t.literals.len)
+    p.t.literals.add vStr(p.x.words[int(word)].text)
+    p.x.words[int(word)].literal = place
+  result = node(p, nString, p.x.line, place)
+
+proc stringLiteral(p: var Parser): int32 =
+  ## The current token.
+  let word = p.x.tok.word
+  if word != NoWord: return wordLiteral(p, word)
+  let text = p.x.tok.val
+  result = literal(p, nString, text)
 
 proc settle(p: var Parser; n: int32) =
   ## The value of the expression is fetched now, also the one of the last operand of `and` and `or`.
@@ -110,9 +128,10 @@ proc expectClosing(p: var Parser; closing, opening: char; line: int) {.raises.} 
   if not isChar(p.x, closing): failMatch(p, tokenText(tkChar, closing), tokenText(tkChar, opening), line)
   next p.x
 
-proc name(p: var Parser): string {.raises.} =
+proc name(p: var Parser): int32 {.raises.} =
+  ## As a word of the lexer.
   checkToken(p, tkName)
-  result = p.x.tok.text
+  result = p.x.tok.word
   next p.x
 
 proc checkMemory(p: var Parser) {.raises.} =
@@ -140,53 +159,59 @@ proc checkLimit(p: var Parser; n, limit: int; what: string) {.raises.} =
 
 # ---- variables ----
 
-proc newVariable(p: var Parser; name: string; attrib = atNone): int32 =
+proc newVariable(p: var Parser; word: int32; name: string): int32 =
   ## Not visible yet, see `activate`.
   result = int32(p.t.variables.len)
-  p.t.variables.add Variable(name: name, attrib: attrib, captured: false, constant: 0, reg: 0)
+  p.t.variables.add Variable(name: name, word: word, hidden: -1, level: int32(p.scopes.len - 1), attrib: atNone,
+    captured: false, constant: 0, reg: 0)
+
+proc newVariable(p: var Parser; word: int32): int32 = newVariable(p, word, textOf(p.x, word))
 
 proc checkVariables(p: var Parser; more: int) {.raises.} =
   let top = p.scopes.len - 1
   checkLimit(p, p.scopes[top].active.len + more, MaxVariables, "local variables")
 
-proc declare(p: var Parser; name: string; earlier: int): int32 {.raises.} =
+proc declare(p: var Parser; word: int32; earlier: int): int32 {.raises.} =
   ## A new variable, `earlier` of the same statement are not visible yet.
   checkVariables(p, earlier + 1)
-  result = newVariable(p, name)
+  result = newVariable(p, word)
 
 proc activate(p: var Parser; v: int32) =
   p.scopes[p.scopes.len - 1].active.add v
+  let word = int(p.t.variables[int(v)].word)
+  if word >= 0:
+    p.t.variables[int(v)].hidden = p.x.words[word].variable
+    p.x.words[word].variable = v
 
-proc findUpvalue(p: Parser; scope: int; name: string): int =
+proc deactivate(p: var Parser; count: int) =
+  ## Only the first `count` variables of the function stay visible.
+  let s = addr p.scopes[p.scopes.len - 1]
+  for i in countdown(s.active.len - 1, count):
+    let v = addr p.t.variables[int(s.active[i])]
+    if v.word >= 0'i32: p.x.words[int(v.word)].variable = v.hidden
+  shrink(s.active, count)
+
+proc findUpvalue(p: Parser; scope: int; word: int32): int =
   let f = p.scopes[scope].fn
   for i in 0 ..< p.t.functions[f].upvalues.len:
-    if p.t.functions[f].upvalues[i].name == name: return i
-  result = -1
-
-proc findLocal(p: Parser; scope: int; name: string): int =
-  var i = p.scopes[scope].active.len
-  while i > 0:
-    dec i
-    let v = int(p.scopes[scope].active[i])
-    if p.t.variables[v].name == name: return v
+    if p.t.functions[f].upvalues[i].word == word: return i
   result = -1
 
 type Meaning = enum mGlobal, mLocal, mUpvalue, mConstant
 
-proc resolve(p: var Parser; scope: int; name: string; index: var int32): Meaning {.raises.} =
+proc resolve(p: var Parser; scope: int; word: int32; index: var int32): Meaning {.raises.} =
   ## Adds the upvalues that are needed on the way.
-  if scope < 0: return mGlobal
-  let v = findLocal(p, scope, name)
+  let v = p.x.words[int(word)].variable
   if v >= 0:
-    index = int32(v)
-    return (if p.t.variables[v].attrib == atConstant: mConstant else: mLocal)
-  let u = findUpvalue(p, scope, name)
+    index = v
+    if p.t.variables[int(v)].attrib == atConstant: return mConstant
+    if int(p.t.variables[int(v)].level) == scope: return mLocal
+  elif word != p.env: return mGlobal
+  let u = findUpvalue(p, scope, word)
   if u >= 0:
     index = int32(u)
     return mUpvalue
-  if scope == 0: return mGlobal
-  let outer = resolve(p, scope - 1, name, index)
-  if outer == mGlobal or outer == mConstant: return outer
+  let outer = resolve(p, scope - 1, word, index)        # the chunk itself has the upvalue _ENV
   var attrib = atNone
   if outer == mLocal:
     p.t.variables[int(index)].captured = true
@@ -196,7 +221,8 @@ proc resolve(p: var Parser; scope: int; name: string; index: var int32): Meaning
   let f = p.scopes[scope].fn
   let count = p.t.functions[f].upvalues.len
   checkLimit(p, count + 1, MaxUpvalues, "upvalues")
-  p.t.functions[f].upvalues.add Upvalue(name: name, fromLocal: outer == mLocal, source: index, attrib: attrib)
+  p.t.functions[f].upvalues.add Upvalue(name: textOf(p.x, word), word: word, fromLocal: outer == mLocal, source: index,
+    attrib: attrib)
   index = int32(count)
   result = mUpvalue
 
@@ -207,30 +233,32 @@ proc copyOf(p: var Parser; n: int32): int32 =
   result = int32(p.t.nodes.len)
   p.t.nodes.add c
 
-proc variable(p: var Parser; name: string; line: int): int32 {.raises.} =
+proc noteOuterConstant(p: var Parser; v: int32) =
+  ## The constant `v` is used without an upvalue. Remembers it for a function that is compiled separately.
+  var f = p.scopes[p.scopes.len - 1].fn
+  while f > 0 and int(v) < p.t.functions[f].firstParam:
+    for i in 0 ..< p.t.functions[f].outerConstants.len:
+      if p.t.functions[f].outerConstants[i] == v: return        # then the enclosing functions have it too
+    p.t.functions[f].outerConstants.add v
+    f = p.t.functions[f].parent
+
+proc variable(p: var Parser; word: int32; line: int): int32 {.raises.} =
   var index = 0'i32
-  case resolve(p, p.scopes.len - 1, name, index)
+  case resolve(p, p.scopes.len - 1, word, index)
   of mLocal: result = node(p, nLocal, line, index)
   of mUpvalue: result = node(p, nUpval, line, index)
   of mConstant:
-    # Constants inlined by the parser have no upvalue slot. Remember
-    # which enclosing literals a separately compiled body needs.
-    var f = p.scopes[p.scopes.len-1].fn
-    while f > 0 and index < p.t.functions[f].firstParam:
-      var seen = false
-      for i in 0 ..< p.t.functions[f].outerConstants.len:
-        if p.t.functions[f].outerConstants[i] == index: seen = true
-      if not seen: p.t.functions[f].outerConstants.add index
-      f = p.t.functions[f].parent
+    if p.forFunctions: noteOuterConstant(p, index)
     result = copyOf(p, p.t.variables[int(index)].constant)
   of mGlobal:
-    let env = variable(p, "_ENV", line)
-    let key = literal(p, nString, vStr(name))
+    let env = variable(p, p.env, line)
+    let key = wordLiteral(p, word)
     result = node(p, nIndex, line, env, key)
 
-proc checkWritable(p: var Parser; n: int32; name: string) {.raises.} =
+proc checkWritable(p: var Parser; n, word: int32) {.raises.} =
+  ## `word` is the name in the source, a constant has no other.
   var attrib = atNone
-  var shown = name
+  var shown = ""
   let index = int(p.t.nodes[int(n)].a)
   case kindOf(p, n)
   of nLocal:
@@ -241,7 +269,9 @@ proc checkWritable(p: var Parser; n: int32; name: string) {.raises.} =
     attrib = p.t.functions[f].upvalues[index].attrib
     shown = p.t.functions[f].upvalues[index].name
   of nIndex: discard
-  else: attrib = atConstant
+  else:
+    attrib = atConstant
+    shown = textOf(p.x, word)
   if attrib != atNone: fail(p.x, "attempt to assign to const variable '" & shown & "'")
 
 # ---- blocks, labels and gotos ----
@@ -250,65 +280,68 @@ proc openBlock(p: var Parser) =
   let s = addr p.scopes[p.scopes.len - 1]
   s.blocks.add Block(active: s.active.len, firstLabel: s.visible.len, firstGoto: s.pending.len)
 
-proc newLabel(p: var Parser; name: string; line: int): int32 =
+proc newLabel(p: var Parser; word: int32; line: int): int32 =
   result = int32(p.t.labels.len)
-  p.t.labels.add Label(name: name, line: line, active: 0, pc: -1)
+  p.t.labels.add Label(word: word, line: line, active: 0, pc: -1)
 
-proc solve(p: var Parser; label: int32; name: string) {.raises.} =
+proc solve(p: var Parser; label: int32) {.raises.} =
   ## Connects the gotos of the current block that wait for this label.
-  let top = p.scopes.len - 1
-  var i = p.scopes[top].blocks[p.scopes[top].blocks.len - 1].firstGoto
+  let s = addr p.scopes[p.scopes.len - 1]
+  let word = p.t.labels[int(label)].word
   let active = p.t.labels[int(label)].active
-  while i < p.scopes[top].pending.len:
-    let g = p.scopes[top].pending[i]
-    if g.name == name:
+  var kept = s.blocks[s.blocks.len - 1].firstGoto
+  for i in kept ..< s.pending.len:
+    let g = s.pending[i]
+    if g.word == word:
       if g.active < active:
-        let v = int(p.scopes[top].active[g.active])
-        fail(p.x, "<goto " & name & "> at line " & $g.line & " jumps into the scope of local '" &
+        let v = int(s.active[g.active])
+        fail(p.x, "<goto " & textOf(p.x, word) & "> at line " & $g.line & " jumps into the scope of local '" &
           p.t.variables[v].name & "'")
       p.t.nodes[int(g.node)].a = label
-      delete(p.scopes[top].pending, i)
-    else: inc i
+    else:
+      s.pending[kept] = g
+      inc kept
+  shrink(s.pending, kept)
 
 proc closeBlock(p: var Parser) {.raises.} =
   let top = p.scopes.len - 1
   let b = pop(p.scopes[top].blocks)
-  shrink(p.scopes[top].active, b.active)
+  deactivate(p, b.active)
   shrink(p.scopes[top].visible, b.firstLabel)
   if p.scopes[top].blocks.len > 0:
     for i in b.firstGoto ..< p.scopes[top].pending.len:
       if p.scopes[top].pending[i].active > b.active: p.scopes[top].pending[i].active = b.active
   elif p.scopes[top].pending.len > 0:
     let g = p.scopes[top].pending[0]
-    if g.name == "break": fail(p.x, "break outside loop at line " & $g.line)
-    fail(p.x, "no visible label '" & g.name & "' for <goto> at line " & $g.line)
+    if g.word == BreakWord: fail(p.x, "break outside loop at line " & $g.line)
+    fail(p.x, "no visible label '" & textOf(p.x, g.word) & "' for <goto> at line " & $g.line)
 
-proc findLabel(p: Parser; name: string): int32 =
+proc findLabel(p: Parser; word: int32): int32 =
   let s = p.scopes.len - 1
   for i in 0 ..< p.scopes[s].visible.len:
     let l = p.scopes[s].visible[i]
-    if p.t.labels[int(l)].name == name: return l
+    if p.t.labels[int(l)].word == word: return l
   result = -1
 
-proc jump(p: var Parser; name: string; line: int): int32 =
+proc jump(p: var Parser; word: int32; line: int): int32 =
   ## A goto or a break.
   let top = p.scopes.len - 1
-  result = node(p, nGoto, line, -1, (if name == "break": 1'i32 else: 0'i32))
-  let l = findLabel(p, name)
+  result = node(p, nGoto, line, -1, (if word == BreakWord: 1'i32 else: 0'i32))
+  let l = findLabel(p, word)
   if l >= 0: p.t.nodes[int(result)].a = l
-  else: p.scopes[top].pending.add Goto(node: result, name: name, line: line, active: p.scopes[top].active.len)
+  else: p.scopes[top].pending.add Goto(node: result, word: word, line: line, active: p.scopes[top].active.len)
 
 proc openLoop(p: var Parser): int32 =
   openBlock p
-  result = newLabel(p, "break", 0)
+  result = newLabel(p, BreakWord, 0)
 
 proc closeLoop(p: var Parser; label: int32) {.raises.} =
   ## The label for `break` is behind the loop, outside of all its variables.
   let top = p.scopes.len - 1
   let outside = p.scopes[top].blocks[p.scopes[top].blocks.len - 1].active
   p.t.labels[int(label)].active = outside
-  shrink(p.scopes[top].active, outside)
-  solve(p, label, "break")
+  deactivate(p, outside)
+  solve(p, label)
   closeBlock p
 
 # ---- expressions ----
@@ -336,8 +369,7 @@ proc parameters(p: var Parser; f: int) {.raises.} =
   if not isChar(p.x, ')'):
     while true:
       if p.x.tok.kind == tkName:
-        let name = p.x.tok.text
-        let v = declare(p, name, 0)
+        let v = declare(p, p.x.tok.word, 0)
         next p.x
         activate(p, v)
         inc p.t.functions[f].numParams
@@ -363,7 +395,7 @@ proc functionBody(p: var Parser; isMethod: bool; line: int): int32 {.raises.} =
   p.t.functions[f].methodBody = isMethod
   expectChar(p, '(')
   if isMethod:
-    let self = newVariable(p, "self")
+    let self = newVariable(p, wordOf(p.x, "self"))
     activate(p, self)
     p.t.functions[f].numParams = 1
   parameters(p, f)
@@ -399,9 +431,8 @@ proc constructor(p: var Parser): int32 {.raises.} =
   while not isChar(p.x, '}'):
     var key = 0'i32
     if p.x.tok.kind == tkName:
-      let after = peek(p.x)
-      if after.kind == tkChar and after.c == '=':
-        key = literal(p, nString, vStr(p.x.tok.text))
+      if isNextChar(p.x, '='):
+        key = wordLiteral(p, p.x.tok.word)
         next p.x
     elif acceptChar(p, '['):
       key = expression(p)
@@ -427,7 +458,7 @@ proc constructor(p: var Parser): int32 {.raises.} =
 proc arguments(p: var Parser): int32 {.raises.} =
   let line = p.x.line
   if p.x.tok.kind == tkString:
-    result = literal(p, nString, vStr(p.x.tok.text))
+    result = stringLiteral(p)
     next p.x
   elif isChar(p.x, '{'): result = constructor(p)
   elif acceptChar(p, '('):
@@ -454,7 +485,7 @@ proc fieldName(p: var Parser): int32 {.raises.} =
   ## Behind the dot or colon.
   next p.x
   checkToken(p, tkName)
-  result = literal(p, nString, vStr(p.x.tok.text))
+  result = wordLiteral(p, p.x.tok.word)
   next p.x
 
 proc startsArguments(p: Parser): bool =
@@ -487,11 +518,9 @@ proc suffixed(p: var Parser): int32 {.raises.} =
 proc simple(p: var Parser): int32 {.raises.} =
   case p.x.tok.kind
   of tkNumber:
-    let num = p.x.tok.num
+    let num = p.x.tok.val
     result = literal(p, nNumber, num)
-  of tkString:
-    let text = p.x.tok.text
-    result = literal(p, nString, vStr(text))
+  of tkString: result = stringLiteral(p)
   of tkNil: result = node(p, nNil, p.x.line)
   of tkTrue: result = node(p, nTrue, p.x.line)
   of tkFalse: result = node(p, nFalse, p.x.line)
@@ -722,8 +751,8 @@ proc repeatStatement(p: var Parser; line: int): int32 {.raises.} =
   result = node(p, nRepeat, line, body, cond, label)
 
 proc controlVariables(p: var Parser; n: int): int32 =
-  result = newVariable(p, "(for state)")
-  for i in 1 ..< n: discard newVariable(p, "(for state)")
+  result = newVariable(p, NoWord, "(for state)")
+  for i in 1 ..< n: discard newVariable(p, NoWord, "(for state)")
 
 proc loopBody(p: var Parser; first: int32; control, vars: int; doLine: var int): int32 {.raises.} =
   expect(p, tkDo)
@@ -733,7 +762,7 @@ proc loopBody(p: var Parser; first: int32; control, vars: int; doLine: var int):
   result = block0(p)
   closeBlock p
 
-proc numericFor(p: var Parser; line: int; id: string): int32 {.raises.} =
+proc numericFor(p: var Parser; line: int; id: int32): int32 {.raises.} =
   checkVariables(p, 4)
   let first = controlVariables(p, 3)
   discard newVariable(p, id)
@@ -754,7 +783,7 @@ proc numericFor(p: var Parser; line: int; id: string): int32 {.raises.} =
   p.t.nodes[int(result)].at = int32(doLine)
   p.t.nodes[int(result)].last = int32(p.x.lastLine)
 
-proc genericFor(p: var Parser; line: int; id: string): int32 {.raises.} =
+proc genericFor(p: var Parser; line: int; id: int32): int32 {.raises.} =
   checkVariables(p, 5)
   let first = controlVariables(p, 4)
   p.t.variables[int(first) + 3].attrib = atClose
@@ -817,9 +846,10 @@ proc attribute(p: var Parser): Attrib {.raises.} =
   if acceptChar(p, '<'):
     let id = name(p)
     expectChar(p, '>')
-    if id == "const": result = atConst
-    elif id == "close": result = atClose
-    else: fail(p.x, "unknown attribute '" & id & "'")
+    let text = textOf(p.x, id)
+    if text == "const": result = atConst
+    elif text == "close": result = atClose
+    else: fail(p.x, "unknown attribute '" & text & "'")
 
 proc isConstant(p: Parser; n: int32): bool = kindOf(p, n) in {nNil, nTrue, nFalse, nNumber, nString}
 
@@ -862,7 +892,7 @@ proc isTarget(p: Parser; n: int32; wasName: bool): bool =
   kindOf(p, n) in {nLocal, nUpval, nIndex} or (wasName and isConstant(p, n))
 
 proc expressionStatement(p: var Parser): int32 {.raises.} =
-  var id = p.x.tok.text
+  var id = p.x.tok.word
   var isName = p.x.tok.kind == tkName
   let first = suffixed(p)
   if isChar(p.x, '=') or isChar(p.x, ','):
@@ -874,7 +904,7 @@ proc expressionStatement(p: var Parser): int32 {.raises.} =
       checkWritable(p, target, id)
       append(p, list, target)
       if not acceptChar(p, ','): break
-      id = p.x.tok.text
+      id = p.x.tok.word
       isName = p.x.tok.kind == tkName
       target = suffixed(p)
       enter p
@@ -907,13 +937,13 @@ proc labelStatement(p: var Parser; line: int): int32 {.raises.} =
     if s != 0: append(p, list, s)
   let old = findLabel(p, id)
   if old >= 0:
-    fail(p.x, "label '" & id & "' already defined on line " & $p.t.labels[int(old)].line)
+    fail(p.x, "label '" & textOf(p.x, id) & "' already defined on line " & $p.t.labels[int(old)].line)
   let label = newLabel(p, id, line)
   let top = p.scopes.len - 1
   let current = p.scopes[top].blocks[p.scopes[top].blocks.len - 1].active
   p.t.labels[int(label)].active = if blockEnds(p, false): current else: p.scopes[top].active.len
   p.scopes[top].visible.add label
-  solve(p, label, id)
+  solve(p, label)
   # all of them stand at the same place, so the following labels can go into a block of this one
   result = node(p, nLabel, line, label, list.first)
 
@@ -942,7 +972,7 @@ proc statement(p: var Parser): int32 {.raises.} =
   of tkReturn: result = returnStatement(p)
   of tkBreak:
     next p.x
-    result = jump(p, "break", line)
+    result = jump(p, BreakWord, line)
   of tkGoto:
     next p.x
     let id = name(p)
@@ -955,7 +985,8 @@ proc statement(p: var Parser): int32 {.raises.} =
 
 proc parseChunk(p: var Parser) {.raises.} =
   discard newFunction(p, 0, true)
-  p.t.functions[0].upvalues.add Upvalue(name: "_ENV", fromLocal: true, source: 0, attrib: atNone)
+  p.env = wordOf(p.x, "_ENV")
+  p.t.functions[0].upvalues.add Upvalue(name: "_ENV", word: p.env, fromLocal: true, source: 0, attrib: atNone)
   next p.x
   let body = statements(p)
   checkToken(p, tkEos)
@@ -963,11 +994,12 @@ proc parseChunk(p: var Parser) {.raises.} =
   p.t.functions[0].body = body
   closeBlock p
 
-proc parse*(src: sink string; source: string; error: var string): Tree {.raises.} =
-  ## Function 0 is the chunk itself. `error` gets the message before SyntaxError is raised.
+proc parse*(src: sink string; source: string; error: var string; forFunctions = true): Tree {.raises.} =
+  ## Function 0 is the chunk itself. `error` gets the message before SyntaxError is raised. Without `forFunctions` the
+  ## functions do not know which constants from outside they use.
   var p = Parser(x: initLexer(src, chunkId(source)),
     t: Tree(nodes: initNodeList(), literals: @[], variables: @[], functions: @[], labels: @[], source: source),
-    scopes: @[], level: 0, nextCheck: 0)
+    scopes: @[], level: 0, nextCheck: 0, env: NoWord, forFunctions: forFunctions)
   discard node(p, nNone, 0)
   try: parseChunk p
   except:

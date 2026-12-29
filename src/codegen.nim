@@ -867,7 +867,7 @@ proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
 
 proc compile*(src: sink string; source: string; error: var string): Proto {.raises.} =
   ## The prototype of a chunk. `error` gets the message before SyntaxError is raised.
-  var g = Gen(t: parse(src, source, error), longTexts: newTable(), error: "")
+  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "")
   if not hasMemory(g.t.nodes.len * 64):     # instructions, lines and constants
     error = "not enough memory"
     raise SyntaxError

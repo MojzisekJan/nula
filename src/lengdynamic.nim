@@ -980,7 +980,8 @@ proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, dire
   d.offset += t.functions.len
 
 proc mutableGlobals(t: Tree): bool =
-  if usesName(t,"_G") or usesName(t,"require") or usesName(t,"load") or usesName(t,"dofile") or usesName(t,"loadfile"): return true
+  # The debug library gives access to _ENV as an upvalue.
+  if usesName(t,"_G") or usesName(t,"debug") or usesName(t,"require") or usesName(t,"load") or usesName(t,"dofile") or usesName(t,"loadfile"): return true
   for i in 1 ..< t.nodes.len:
     let n = t.nodes[i]
     if n.kind == nAssign:

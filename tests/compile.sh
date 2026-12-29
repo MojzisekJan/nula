@@ -345,6 +345,19 @@ cmp expected actual
 reject ./compiler compile -I
 reject ./compiler compile --static-only native.lua -o staticnative
 
+# debug.getupvalue gives access to the table of globals.
+cat > globals.lua <<'LUA'
+local _, env = debug.getupvalue(function() return print end, 1)
+rawset(env, "newglobal", 5)
+print(newglobal)
+env.tostring = function() return "changed" end
+print(tostring(1))
+LUA
+./compiler compile --fast-build globals.lua
+"$ref" globals.lua > expected
+./globals > actual
+cmp expected actual
+
 # Unknown globals resolve to nil. A missing module fails at require time.
 echo 'assert(missing == nil and not pcall(require, "not.present"))' > missing-module.lua
 ./compiler compile --fast-build missing-module.lua

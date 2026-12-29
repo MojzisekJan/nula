@@ -141,13 +141,17 @@ proc strFind(L: State; base, n: int): int {.nimcall, raises.} = find(L, base, n,
 proc strMatch(L: State; base, n: int): int {.nimcall, raises.} = find(L, base, n, false)
 
 proc nextMatch(L: State; base, n: int): int {.nimcall, raises.} =
-  ## The iterator of gmatch. It belongs to the text, the pattern, the next place and the end of the last match.
+  ## The iterator of gmatch. It belongs to the text, the pattern, the next place, the end of the last match
+  ## and what `prepare` has found, -1 before the first call.
   let me = L.stack[base - 1].nat
   var m {.noinit.}: Matcher
   start(m, me.up[0].s, me.up[1].s)
   let previous = int(me.up[3].i)
   var i = int(me.up[2].i) - 1
-  if i < m.srcLen: prepare(L, m, 0)
+  if me.up[4].i >= 0: usePrepared(m, me.up[4].i)
+  elif i < m.srcLen:
+    prepare(L, m, 0)
+    me.up[4] = vInt(prepared(m))
   while i < m.srcLen:
     i = nextStart(m, i + 1)
     restart m
@@ -163,7 +167,7 @@ proc strGmatch(L: State; base, n: int): int {.nimcall, raises.} =
   let s = checkStr(L, base, n, 1)
   let p = checkStr(L, base, n, 2)
   let start = min(startPosition(optionalInt(L, base, n, 3, 1), s.s.len) - 1, int64(s.s.len) + 1)
-  push(L, newNative("gmatch iterator", nextMatch, @[vStr(s), vStr(p), vInt(start), vInt(-1)]))
+  push(L, newNative("gmatch iterator", nextMatch, @[vStr(s), vStr(p), vInt(start), vInt(-1), vInt(-1)]))
   result = 1
 
 proc addExpanded(L: State; r: var string; m: Matcher; text: StrObj; first, last: int) {.raises.} =

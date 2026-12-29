@@ -36,6 +36,7 @@ proc start*(m: var Matcher; src, pat: StrObj) =
   m.patLen = pat.s.len
   m.level = 0
   m.depth = 0
+  m.first = 0
   m.firstEnd = 0
 
 proc isLower(c: char): bool {.inline.} = c >= 'a' and c <= 'z'
@@ -274,6 +275,14 @@ proc prepare*(L: State; m: var Matcher; start: int) {.raises.} =
   if patAt(m, ep) in {'*', '?', '-'}: return
   m.first = p
   m.firstEnd = ep
+
+proc prepared*(m: Matcher): int64 =
+  ## What `prepare` has found, for a later search with the same pattern.
+  (int64(m.first) shl 32) or int64(m.firstEnd)
+
+proc usePrepared*(m: var Matcher; p: int64) =
+  m.first = int(p shr 32)
+  m.firstEnd = int(p and 0xFFFFFFFF'i64)
 
 proc singleByte*(m: Matcher): bool =
   ## The first character test in nextStart matches the whole pattern. A single capture of the

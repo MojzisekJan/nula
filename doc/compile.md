@@ -206,8 +206,8 @@ differ. `collector_steps` and `removed_keys` check what one call of
 `collectgarbage` frees, but here it only requests a collection, and old
 values on a stack can keep objects. `huge_constructor` compiles 3.2
 million items at run time and needs more than the 1 GiB of address space
-that the runner allows. `long_chains` compiles chains of 200000 links and
-needs more than its 30 seconds.
+that the runner allows. `long_chains` compiles chains of 200000 links,
+for which the C compiler needs minutes and more memory than that.
 
 For a broader diagnostic, use a local copy of the official Lua 5.4.9
 tests. The runner compiles trusted files individually, preserves line

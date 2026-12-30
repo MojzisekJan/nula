@@ -139,6 +139,11 @@ static void *checked(void *p) {
 /* The message exists before the memory is gone. Its handler could need
  * more memory, so neither a handler nor a traceback runs for it. */
 static W memoryMessage;
+static int startsFinalizer;        /* the next protected call is for __gc */
+static int isMemoryMessage(W x) {
+  /* Lua knows this error by its text, whoever raises it. */
+  return IS(x,STR) && S(x)->len==S(memoryMessage)->len && !memcmp(S(x)->data,S(memoryMessage)->data,S(x)->len);
+}
 static __attribute__((cold)) _Noreturn void noMemory(void);
 /* Short lived values use segregated free lists. Each block remains
  * individually visible to the collector. No object moves. */
@@ -1322,6 +1327,10 @@ static W errorHandler(W fn,W error) {
       break;
     }
     message=thrown;
+    if (isMemoryMessage(message)) {
+      result=message;
+      break;
+    }
   }
   registerBase=base;
   nativeDepth=depth;
@@ -1341,7 +1350,7 @@ static W protectWithTrace(W n,W *a,int skip,int preserve) {
     nonYieldable=locked;
     nativeDepth=nesting;
     registerBase=overflowed && !previousOverflow ? MAXVALUES-HANDLER_RESERVE : base;
-    W error=skip==2 && thrown!=memoryMessage ? errorHandler(a[1],thrown) : thrown;
+    W error=skip==2 && !isMemoryMessage(thrown) ? errorHandler(a[1],thrown) : thrown;
     error=runClosersHandled(depth,error,skip==2 ? a[1] : NIL);
     overflowed=previousOverflow;
     registerBase=base;

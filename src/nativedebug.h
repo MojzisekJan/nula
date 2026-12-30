@@ -522,7 +522,7 @@ static _Noreturn void uncaught(W value) {
   static int handling;
   W message=NIL;
   if (!handling++) {
-    message=value==memoryMessage ? value : messageWithTrace(value);
+    message=isMemoryMessage(value) ? value : messageWithTrace(value);
     traceTop=NULL;
     message=runClosers(0,message);
   }

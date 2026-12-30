@@ -140,6 +140,18 @@ local function show(f) local lines = {} for l in pairs(debug.getinfo(f, "L").act
 show(f) show(f(1)[2]) show(show)
 package.searchers = {function() return 5 end, function() return 1.5 end, function() return "\n\ttext" end, function() return true end, function() end}
 print(pcall(require, "no such module"))
+-- The traceback of an error in __close
+local function func2close(f, x, y) return setmetatable({}, {__close = f}) end
+local function foo(...)
+  local x123 <close> = func2close(function () error("@x123") end)
+end
+print(xpcall(foo, debug.traceback))
+local function bar() do local a <close> = func2close(function () error("@a") end) end end
+print(xpcall(bar, debug.traceback))
+local function baz() local a <close> = func2close(function () error("@a") end) return 1 end
+print(xpcall(baz, debug.traceback))
+local function quux() local a <close> = func2close(function () error("@a") end) error("x") end
+print(xpcall(quux, debug.traceback))
 LUA
 "$ref" messages.lua | sed -E 's/0x[0-9a-f]+/address/g' > expected
 "$compiler" compile --dynamic-load --fast-build messages.lua

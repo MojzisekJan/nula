@@ -32,6 +32,13 @@ for i = 1, 2 do
 end
 ]], 400000)
 
+-- a table without a free node asks for memory before it grows
+run("a full table", [[
+local names, n = {}, 0
+print(pcall(function() for i = 1, 1e9 do names["k" .. i] = i n = i end end))
+print(n > 1000000)
+]], 300000)
+
 run("long constructor", [[
 local n = 65536 * 50
 local t = assert(load("return {" .. ("1,"):rep(n) .. "2}"))()

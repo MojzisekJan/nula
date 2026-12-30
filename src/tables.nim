@@ -241,7 +241,11 @@ proc rehash(t: LuaTable; extra: Value) {.noinline.}
 proc memoryToAdd*(t: LuaTable): int =
   ## The bytes that the next new key may need, 0 for a small table and while there are free nodes.
   let size = itemCount(t) + nodeCount(t)
-  result = if size < 4096 or t.e.lastFree > 0'u32: 0 else: size * 2 * sizeof(Node)
+  if size < 4096: return 0
+  while t.e.lastFree > 0'u32:
+    if nodeAt(t, int(t.e.lastFree) - 1).kind == kkNil: return 0
+    t.e.lastFree = t.e.lastFree - 1'u32
+  result = size * 2 * sizeof(Node)
 
 proc newNode(t: LuaTable; k: Value): ptr Node =
   ## The place for a key that is not there, in its chain. Nil if there is no room. The value of the node is nil, but it may

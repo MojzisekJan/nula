@@ -458,6 +458,11 @@ for i = 1, 20000 do sorted[i] = "k" .. (i * 7919) % 20011 end
 table.sort(sorted, function(a, b) local t = {a, b} return t[1] < t[2] end)
 for i = 2, #sorted do assert(sorted[i - 1] <= sorted[i]) end
 print((("a"):rep(50000):gsub("a", function(c) local t = {c .. "b"} for i = 1, 3 do t[i + 1] = {i} end return t[1] end)):sub(-4))
+for k = 1, 60 do
+  local s = ("a"):rep(50000):gsub("a", function(c) local t = {c .. "b"} for i = 1, 3 do t[i + 1] = {i} end return t[1] end)
+  assert(s == ("ab"):rep(50000))
+  if k % 10 == 0 then work(7000) end
+end
 local closed = 0
 local function finalizers()
   for i = 1, 100 do setmetatable({}, {__gc = function() closed = closed + 1 end}) end

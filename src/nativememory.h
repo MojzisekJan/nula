@@ -43,7 +43,8 @@ static ptrdiff_t lastBelow(void *const *list,size_t count,uintptr_t p) {
 static Obj *objectAt(uintptr_t p) {
   if (npages && p>=(uintptr_t)pages[0] && p<(uintptr_t)pages[npages-1]+PAGE) {
     ptrdiff_t i=lastBelow((void *const *)pages,npages,p);
-    if (p-(uintptr_t)pages[i]<PAGE) {
+    /* Behind the end, a large object can start before the next page. */
+    if (p-(uintptr_t)pages[i]<PAGE_END) {
       size_t at=(p-(uintptr_t)pages[i])/16, word=at/64;
       uint64_t bits=pages[i]->starts[word] & (UINT64_MAX>>(63-at%64));
       while (!bits) {

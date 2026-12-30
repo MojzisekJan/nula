@@ -106,7 +106,8 @@ static __attribute__((noinline)) W debugLocals(W count,W *slots) {
   }
   return NIL;
 }
-typedef struct Trap { struct Trap *outer; TraceFrame *trace; int preserve; jmp_buf jump; } Trap;
+/* `handler` is the message handler of xpcall. */
+typedef struct Trap { struct Trap *outer; TraceFrame *trace; W handler; int preserve; jmp_buf jump; } Trap;
 static void saveFailureTrace(Trap *target);
 static Trap *trap;
 static W thrown;
@@ -269,6 +270,7 @@ static W text(const char *s) { return bytes(s,strlen(s)); }
 FAST void enterTrap(Trap *t,Trap *outer,TraceFrame *trace,int preserve) {
   t->outer=outer;
   t->trace=trace;
+  t->handler=NIL;
   t->preserve=preserve;
   trap=t;
 }
@@ -1345,6 +1347,7 @@ static W protectWithTrace(W n,W *a,int skip,int preserve) {
   int locked=nonYieldable, previousOverflow=overflowed, nesting=nativeDepth;
   unsigned base=registerBase;
   enterTrap(&frame,trap,traceTop,preserve);
+  if (skip==2) frame.handler=a[1];
   if (setjmp(frame.jump)) {
     trap=frame.outer;
     nonYieldable=locked;

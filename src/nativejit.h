@@ -180,7 +180,13 @@ static W compileText(W src,W name,W globals) {
    * them, check syntax now and pay for native linking only on demand. */
   int defer=consecutiveLoads>=4;
   if (!defer) consecutiveLoads++;
-  return compileUnit(src,name,globals,0,0,defer);
+  W fn=compileUnit(src,name,globals,0,0,defer), message=fn ? NIL : resultAt(1);
+  if (!IS(message,STR) || strcmp(S(message)->data,"C stack overflow")) return fn;
+  /* Too much nesting is an error of the running function in Lua, so its
+   * message handler sees it, or the one of the command line. */
+  if (!trap) message=messageWithTrace(message);
+  else if (trap->handler) message=errorHandler(trap->handler,message);
+  return two(NIL,message);
 }
 static void materialize(W fn) {
   if (!IS(fn,FN) || (F(fn)->fn!=deferredBody && F(fn)->fn!=d_numberChunk)) return;

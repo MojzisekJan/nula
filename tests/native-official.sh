@@ -16,7 +16,7 @@ trap 'rm -rf "$root"' EXIT
 ulimit -c 0
 echo 'script,compiled,reference_exit,native_exit,same_stdout'
 for name do
-  [[ $name =~ ^[a-z]+$ ]] || exit 2
+  [[ $name =~ ^[a-z0-9]+$ ]] || exit 2
   dir=$(mktemp -d "$root/case.XXXXXXXX")
   cd "$dir"
   case $name in

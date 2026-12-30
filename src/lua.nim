@@ -10,7 +10,7 @@ when defined(linux) and defined(nulaStatic) and not defined(lengi):
 const canCompile = defined(linux) and defined(amd64) and not defined(lengi)
 when canCompile: import compilecmd
 
-import std/cmdline
+import std/[cmdline, strutils]
 import value, tables, state, vm, args, files, chunks
 import baselib, packlib, corolib, tablib, iolib, oslib, strlib, mathlib, utf8lib, debuglib
 
@@ -131,14 +131,10 @@ proc runFile(L: State; o: Options; name: string; isStdin: bool): bool {.raises.}
 
 proc runLibrary(L: State; o: Options; text: string): bool {.raises.} =
   ## `global=module`, or a module whose name up to a `-` is the name of the variable.
-  var at = 0
-  while at < text.len and text[at] != '=': inc at
-  var global = substr(text, 0, at - 1)
-  let module = if at < text.len: substr(text, at + 1) else: text
-  if at == text.len:
-    at = 0
-    while at < text.len and text[at] != '-': inc at
-    global = substr(text, 0, at - 1)
+  let equals = find(text, '=')
+  let module = if equals >= 0: substr(text, equals + 1) else: text
+  let last = if equals >= 0: equals else: find(text, '-')
+  let global = if last >= 0: substr(text, 0, last - 1) else: text
   result = callFunction(L, o, getStr(L.g.globals, "require"), @[vStr(module)])
   if result: setStr(L.g.globals, global, (if L.top > 1: L.stack[1] else: vNil()))
 

@@ -73,3 +73,11 @@ do
   local function index() t[1] = change() return t[1] end
   print(assign(), index())
 end
+-- a constant that does not decide leaves no instruction
+local function f(...) return ... end
+print(1 and f(1, 2), (nil or f(1, 2)), #{true and f(1, 2, 3)}, select("#", "a" and f(1, 2)), 1 and 2 and nil or false or 7, not (1 and nil), (1 and 2) + 3)
+print(pcall(load("local x = 1\nx = 1 and nil +\n1", "=c"))) print(pcall(load("local t = 1 and x.y\n", "=c")))
+for _, s in ipairs {"x = 1\nand\nnil\n+1", "x = nil\nor\nf\n(\n)", "local x <const> = 1\nand 2\ny = x", "return 1 and\nf(1,\n2)", "return nil\nor ..."} do
+  local lines = {} for l in pairs(debug.getinfo(load(s, "=c"), "L").activelines) do lines[#lines + 1] = l end
+  table.sort(lines) print(s:gsub("\n", " "), table.concat(lines, " "))
+end

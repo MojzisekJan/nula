@@ -10,12 +10,6 @@ const
   MaxCode = 0x7FFFFFFF'i64
   Invalid = "invalid UTF-8 code"
 
-proc position(i: int64; len: int): int64 =
-  ## Negative positions count from the end.
-  if i >= 0: i
-  elif i < -int64(len): 0'i64
-  else: int64(len) + i + 1
-
 type View = object
   ## A string that the stack keeps alive.
   p: Text

@@ -5,7 +5,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, chars
+import value, chars, bytes
 
 {.passL: "-lm".}
 
@@ -173,46 +173,39 @@ proc ldexp*(x: float; e: int): float =
     n = n - 1000
   if result != 0.0: result = result * power(2.0, float(n))
 
+proc convertText(s: string; first, last: int): float =
+  ## The number in s[first .. last] as `strtod` reads it, with a dot for the decimal point.
+  var text = substr(s, first, last)
+  let point = decimalPoint()
+  if point != '.':
+    for k in 0 ..< text.len:
+      if text[k] == '.': text[k] = point
+  result = float(cStrtod(toCString(text), nil))
+
 proc parseHexFloat(s: string; r: var float): bool =
   var i = 0
-  var x = 0.0
-  var sig = 0
-  var zeros = 0
-  var e = 0
+  var digits = 0
   var dot = false
   skipSpace s, i
-  let neg = parseSign(s, i)
+  let start = i
+  discard parseSign(s, i)
   if not isHexPrefix(s, i): return false
   i = i + 2
   while i < s.len:
-    let c = s[i]
-    if c == '.':
-      if dot: break
-      dot = true
-    elif isHexDigit(c):
-      if sig == 0 and c == '0': inc zeros
-      else:
-        inc sig
-        if sig <= 30: x = x * 16.0 + float(hexValue(c))
-        else: inc e
-      if dot: dec e
+    if s[i] == '.' and not dot: dot = true
+    elif isHexDigit(s[i]): inc digits
     else: break
     inc i
-  if zeros + sig == 0: return false
-  e = e * 4
+  if digits == 0: return false
   if i < s.len and (s[i] == 'p' or s[i] == 'P'):
     inc i
-    let negExp = parseSign(s, i)
+    discard parseSign(s, i)
     if i >= s.len or not isDigit(s[i]): return false
-    var n = 0
-    while i < s.len and isDigit(s[i]):
-      if n < 100_000_000: n = n * 10 + ord(s[i]) - ord('0')
-      inc i
-    e = e + (if negExp: -n else: n)
+    while i < s.len and isDigit(s[i]): inc i
+  let stop = i
   skipSpace s, i
   if i != s.len: return false
-  x = ldexp(x, e)
-  r = if neg: -x else: x
+  r = convertText(s, start, stop - 1)
   result = true
 
 proc makePowersOfTen(): array[23, float] =
@@ -259,12 +252,7 @@ proc parseDecimal(s: string; r: var float): bool =
     let x = float(int64(mantissa)) / powersOfTen[decimals]
     r = if isNegative: -x else: x
     return true
-  var text = substr(s, start, stop - 1)
-  let point = decimalPoint()
-  if point != '.':
-    for k in 0 ..< text.len:
-      if text[k] == '.': text[k] = point
-  r = float(cStrtod(toCString(text), nil))
+  r = convertText(s, start, stop - 1)
   result = true
 
 proc parseNumber*(s: string; r: var Value): bool =
@@ -302,8 +290,7 @@ proc writeFloat*(to: ptr UncheckedArray[char]; f: float): int =
 proc formatFloat*(f: float; format: cstring): string =
   var buf {.noinit.}: array[128, char]
   let n = cSnprintf(addr buf[0], csize_t(128), format, cdouble(f))
-  result = newStringOfCap(int(n))
-  for i in 0 ..< min(int(n), 127): result.add buf[i]
+  result = textFrom(cast[Text](addr buf[0]), min(int(n), 127))
 
 proc floatToText*(f: float): string =
   var buf {.noinit.}: array[32, char]

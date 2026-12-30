@@ -92,6 +92,12 @@ proc checkOption*(L: State; base, n, arg: int; default: string; names: openArray
 proc optionalString*(L: State; base, n, arg: int; default: string): string {.raises.} =
   if isAbsent(L, base, n, arg): default else: checkString(L, base, n, arg)
 
+proc position*(i: int64; len: int): int64 =
+  ## Negative positions count from the end, 0 is before the first character.
+  if i >= 0: i
+  elif i < -int64(len): 0'i64
+  else: int64(len) + i + 1
+
 proc checkFunction*(L: State; base, n, arg: int) {.raises.} =
   if arg > n or L.stack[base + arg - 1].kind notin {kClosure, kNative}: argTypeError(L, base, n, arg, "function")
 

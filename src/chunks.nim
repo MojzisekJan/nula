@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, state, codegen, dump, files
+import value, state, codegen, dump, files, bytes
 
 proc refusal(isBinary: bool; mode: string): string =
   ## Why the chunk may not be loaded, or empty.
@@ -17,8 +17,10 @@ proc shortName(source: string): string =
   elif source.len > 0 and source[0] == '\27': "binary string"
   else: source
 
-proc loadChunk*(L: State; src: sink string; source: string; env: Value; error: var string; mode = "bt"): Value =
+proc loadChunk*(L: State; src: sink string; name: string; env: Value; error: var string; mode = "bt"): Value =
   ## The function of the chunk, or nil and a message.
+  let zero = indexOf(readRawData(name), 0, name.len, '\0')
+  let source = if zero < 0: name else: substr(name, 0, zero - 1)          # a C string in the original
   let isBinary = src.len > 0 and src[0] == '\27'
   error = refusal(isBinary, mode)
   if error.len > 0: return vNil()

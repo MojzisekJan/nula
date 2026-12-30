@@ -15,6 +15,10 @@ proc check(name: string; ok: bool) =
 
 # ---- lexer ----
 
+proc repeated(s: string; count: int): string =
+  result = ""
+  for i in 1 .. count: result.add s
+
 proc tokens(source: string): string =
   ## Every token with its line, or the message of the error.
   result = ""
@@ -23,9 +27,9 @@ proc tokens(source: string): string =
     next x
     while x.tok.kind != tkEos:
       result.add (case x.tok.kind
-        of tkNumber: numberToText(x.tok.num)
-        of tkString: "<" & x.tok.text & ">"
-        of tkName: x.tok.text
+        of tkNumber: numberToText(x.tok.val)
+        of tkString: "<" & textOf(x, x.tok) & ">"
+        of tkName: textOf(x, x.tok)
         else: tokenText(x.tok.kind, x.tok.c))
       result.add ":" & $x.line & " "
       next x
@@ -40,17 +44,26 @@ proc lexing =
   check "long text", tokens("[[\nx\r\ny]] [=[]]]=]") == "<x\ny>:3 <]]>:3 "
   check "unfinished", tokens("x 'abc\n'") == "x:1 chunk:1: unfinished string near ''abc'"
   check "strange character", tokens("\1") == "'<\\1>':1 "
-  var x = initLexer("a b c", "chunk")
+  var x = initLexer("a = c", "chunk")
   var ahead = ""
   try:
     next x
-    ahead = peek(x).text
+    if isNextChar(x, '=') and not isNextChar(x, '-'): ahead = textOf(x, x.tok)
     next x
-    ahead.add x.tok.text
+    ahead.add x.tok.c
     next x
-    ahead.add x.tok.text
+    ahead.add textOf(x, x.tok)
   except: ahead = "error"
-  check "one token ahead", ahead == "bbc"
+  check "one token ahead", ahead == "a=c"
+  var words = initLexer("a 'b' a b 'a' " & "x".repeated(41) & " '" & "x".repeated(41) & "'", "chunk")
+  var places: seq[int32] = @[]
+  try:
+    next words
+    while words.tok.kind != tkEos:
+      places.add words.tok.word
+      next words
+  except: discard
+  check "equal words", places == @[0'i32, 1'i32, 0'i32, 1'i32, 0'i32, 2'i32, NoWord]
   check "name of a chunk", chunkId("=stdin") == "stdin" and chunkId("@a.lua") == "a.lua" and chunkId("x = 1\ny") == "[string \"x = 1...\"]"
 
 # ---- parser and code ----
@@ -85,7 +98,7 @@ proc compiling =
   var texts = 0
   for i in 0 ..< p.k.len:
     if p.k[i].kind == kStr: inc texts
-  check "one constant for equal texts", texts <= 1
+  check "one constant for equal texts", texts == 1
   check "a line for each instruction", p.lines.len == p.code.len
   check "functions", compiled("return function(a, b) return function(...) end end").protos[0].numParams == 2
   check "messages", messageOf("goto x") == "c:1: no visible label 'x' for <goto> at line 1" and
@@ -93,6 +106,15 @@ proc compiling =
     messageOf("break") == "c:1: break outside loop at line 1" and
     messageOf("f(\n1") == "c:2: ')' expected (to close '(' at line 1) near <eof>" and
     messageOf("x = }") == "c:1: unexpected symbol near '}'"
+
+proc nestedChunk(depth: int): string =
+  ## Empty functions inside each other, without names and lines.
+  const none = "\x80"
+  const function = none & none & none & none & "\x82" & none & none & none & none
+  result = substr(dump(compiled("return"), true), 0, 38)
+  for i in 1 .. depth: result.add function & "\x81"
+  result.add function & none & none & none
+  for i in 1 .. depth: result.add none & none
 
 proc dumping =
   let p = compiled("local a <close> = nil local t = {1.5, 'x', -3, [10] = true} return function(b) return a, b, t end")
@@ -111,6 +133,14 @@ proc dumping =
       error = ""
       check "cut", undump(substr(data, 0, i - 1), "cut", error) == nil and error.len > 0
     check "damaged", refused >= 40
+  var other = dump(p, false)
+  let digit = 31 + 1 + 5         # behind the header, the number of upvalues and "nula "
+  check "place of the version", substr(other, digit - 5, digit) == "nula " & $InstructionSet
+  other[digit] = '1'
+  var error = ""
+  check "other instructions", undump(other, "old", error) == nil and error == "old: bad binary format (made by another interpreter)"
+  # Functions inside functions, deeper than any source text can have them.
+  check "nesting", undump(nestedChunk(100), "deep", error) != nil and undump(nestedChunk(100_000), "deep", error) == nil
 
 # ---- numbers ----
 

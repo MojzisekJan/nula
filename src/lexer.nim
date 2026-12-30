@@ -19,8 +19,14 @@ type
   Token* = object
     kind*: Tok
     c*: char
-    text*: string       ## name or string
-    num*: Value
+    word*: int32        ## the place of a name or short string in `Lexer.words`, else NoWord
+    val*: Value         ## a number or a long string
+
+  Word* = object
+    ## A name or a short string. Equal ones have the same place, so they are compared by it.
+    text*: StrObj
+    literal*: int32     ## for the parser: the place of the constant with this text, or -1
+    variable*: int32    ## for the parser: the visible variable with this name, or -1
 
   Lexer* = object
     src: string
@@ -32,8 +38,15 @@ type
     tok*: Token
     ahead: Token
     hasAhead: bool
+    words*: seq[Word]
+    places: seq[int32]  ## a hash table with the numbers of `words` + 1, 0 is free
     chunk*: string      ## the name of the source for messages
     error*: string      ## the message, set before SyntaxError is raised
+
+const
+  NoWord* = -1'i32
+  ShortText = 40        ## bytes of a string that is compared with the others
+  KeptBuffer = 4096     ## capacity of `buf` that the next token uses again
 
 const names: array[tkAnd .. tkString, string] = [
   "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in", "local", "nil",
@@ -41,7 +54,7 @@ const names: array[tkAnd .. tkString, string] = [
   ">>",
   "::", "<eof>", "<number>", "<name>", "<string>"]
 
-const NoToken = Token(kind: tkEos, c: ' ', text: "", num: Value(kind: kNil))
+const NoToken = Token(kind: tkEos, c: ' ', word: NoWord, val: Value(kind: kNil))
 
 proc advance(x: var Lexer) =
   inc x.pos
@@ -58,8 +71,51 @@ proc saveUntil(x: var Lexer; pos: int) {.inline.} =
 
 proc initLexer*(src: sink string; chunk: string): Lexer =
   result = Lexer(src: src, pos: -1, cur: 0, line: 1, lastLine: 1, buf: "", tok: NoToken, ahead: NoToken,
-                 hasAhead: false, chunk: chunk, error: "")
+                 hasAhead: false, words: @[], places: @[], chunk: chunk, error: "")
   advance(result)
+
+proc clearBuffer(x: var Lexer) {.inline.} =
+  if x.buf.len > KeptBuffer: x.buf = "" else: shrink(x.buf, 0)
+
+# ---- words ----
+
+proc growPlaces(x: var Lexer) {.noinline.} =
+  let mask = max(32, 2 * x.places.len) - 1
+  x.places = newSeqOf[int32](mask + 1, 0'i32)
+  for i in 0 ..< x.words.len:
+    var at = int(hashOf(x.words[i].text) and uint(mask))
+    while x.places[at] != 0'i32: at = (at + 1) and mask
+    x.places[at] = int32(i + 1)
+
+proc wordOf*(x: var Lexer; s: string): int32 =
+  ## The place of the text in `words`, which keeps `s`.
+  if x.words.len * 4 >= x.places.len * 3: growPlaces x
+  let hash = max(hashStr(s), 1'u)
+  let mask = x.places.len - 1
+  var at = int(hash and uint(mask))
+  while x.places[at] != 0'i32:
+    result = x.places[at] - 1'i32
+    let old {.cursor.} = x.words[int(result)].text
+    if old.h == hash and old.s == s: return
+    at = (at + 1) and mask
+  result = int32(x.words.len)
+  x.places[at] = result + 1'i32
+  let text = newStr(s)
+  text.h = hash
+  x.words.add Word(text: text, literal: -1'i32, variable: -1'i32)
+
+proc textOf*(x: Lexer; word: int32): string = x.words[int(word)].text.s
+
+proc textOf*(x: Lexer; t: Token): string =
+  ## Of a name or a string.
+  if t.word == NoWord: t.val.s.s else: textOf(x, t.word)
+
+proc setString(x: var Lexer; t: var Token; first, last: int) =
+  ## The token is the string in this part of the buffer.
+  let len = last - first
+  let text = textFrom(at(readRawData(x.buf), first), len)
+  if len <= ShortText: t.word = wordOf(x, text) else: t.val = vStr(text)
+  t.kind = tkString
 
 # ---- messages ----
 
@@ -90,6 +146,7 @@ proc failNear(x: var Lexer; msg: string; kind: Tok) {.raises, noreturn.} =
   fail(x, msg & " near " & near)
 
 proc failHere*(x: var Lexer; msg: string) {.raises, noreturn.} =
+  if x.tok.kind == tkChar and x.tok.c == '\0': fail(x, msg)      # the original has no token with the number 0
   let near = nearText(x, x.tok.kind, x.tok.c)
   fail(x, msg & " near " & near)
 
@@ -134,7 +191,7 @@ proc readShortInteger(x: var Lexer; t: var Token): bool =
     inc last
   if last < x.src.len and (p[last] == '.' or isLetter(p[last])): return
   saveUntil(x, last)
-  t.num = vInt(n)
+  t.val = vInt(n)
   t.kind = tkNumber
   result = true
 
@@ -148,7 +205,7 @@ proc readNumber(x: var Lexer; t: var Token) {.raises.} =
     elif curIsHex(x) or isCur(x, '.'): save x
     else: break
   if curIsLetter(x): save x       # a number that touches a letter is wrong
-  if not parseNumber(x.buf, t.num): failNear(x, "malformed number", tkNumber)
+  if not parseNumber(x.buf, t.val): failNear(x, "malformed number", tkNumber)
   t.kind = tkNumber
 
 # ---- strings ----
@@ -178,12 +235,10 @@ proc readLong(x: var Lexer; t: var Token; sep: int; isComment: bool) {.raises.} 
     elif curIsNewline(x):
       x.buf.add '\n'
       newline x
-      if isComment: x.buf = ""
+      if isComment: clearBuffer x
     elif isComment: advance x
     else: save x
-  if not isComment:
-    t.text = substr(x.buf, sep, x.buf.len - sep - 1)
-    t.kind = tkString
+  if not isComment: setString(x, t, sep, x.buf.len - sep)
 
 proc checkEscape(x: var Lexer; ok: bool; msg: string) {.raises.} =
   if not ok:
@@ -301,8 +356,7 @@ proc readString(x: var Lexer; t: var Token) {.raises.} =
     elif isCur(x, '\\'): readEscape x
     else: save x
   save x
-  t.text = substr(x.buf, 1, x.buf.len - 2)
-  t.kind = tkString
+  setString(x, t, 1, x.buf.len - 1)
 
 # ---- tokens ----
 
@@ -344,10 +398,10 @@ proc skipComment(x: var Lexer; t: var Token) {.raises.} =
   ## Behind `--`.
   if isCur(x, '['):
     let sep = skipSep(x)
-    x.buf = ""
+    clearBuffer x
     if sep >= 2:
       readLong(x, t, sep, true)
-      x.buf = ""
+      clearBuffer x
       return
   let p = readRawData(x.src)
   var last = x.pos
@@ -367,10 +421,12 @@ proc readName(x: var Lexer; t: var Token) =
   while last < x.src.len and (isLetter(p[last]) or isDigit(p[last])): inc last
   saveUntil(x, last)
   t.kind = reserved(x.buf)
-  t.text = x.buf
+  if t.kind == tkName:
+    let name = textFrom(readRawData(x.buf), x.buf.len)
+    t.word = wordOf(x, name)
 
 proc scan(x: var Lexer; t: var Token) {.raises.} =
-  x.buf = ""
+  clearBuffer x
   while true:
     if x.cur < 0:
       t.kind = tkEos
@@ -441,14 +497,14 @@ proc next*(x: var Lexer) {.raises.} =
     scan(x, t)
     x.tok = move t
 
-proc peek*(x: var Lexer): Token {.raises.} =
-  ## The token behind the current one.
+proc isNextChar*(x: var Lexer; c: char): bool {.raises.} =
+  ## Is `c` the token behind the current one?
   if not x.hasAhead:
     var t = NoToken
     scan(x, t)
     x.ahead = move t
     x.hasAhead = true
-  result = x.ahead
+  result = x.ahead.kind == tkChar and x.ahead.c == c
 
 proc isChar*(x: Lexer; c: char): bool {.inline.} = x.tok.kind == tkChar and x.tok.c == c
 

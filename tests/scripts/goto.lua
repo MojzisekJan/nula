@@ -7,3 +7,4 @@ print(f(1), f(2), f(3))
 while true do do goto out end end ::out::
 do ::l:: end do ::l:: end print("ok")
 for i = 1, 2 do goto continue ::continue:: end
+print(load("goto\na")) print(load("do goto\n\na\n; local z ::a:: z = 1 end")) print(load("x = 1 break\n"))

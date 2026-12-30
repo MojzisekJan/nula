@@ -69,6 +69,17 @@ proc firstDifference(a, b: string): string =
     inc k
   result = "    line " & $line & "\n      original: " & x & "\n      port:     " & y
 
+proc hasRun(code: int): bool =
+  ## Not when `timeout` has stopped the program or could not start it.
+  code notin [124, 125, 126, 127, 137]
+
+proc isUncaught(script: string): bool =
+  ## May the script end with an error? Only the name says it, else an error by accident would look like a success.
+  var dir = ""
+  var name = ""
+  splitPath(script, dir, name)
+  result = substr(name, 0, 7) == "uncaught"
+
 proc report(what, a, b: string): bool =
   result = a == b
   if not result: echo "  different " & what & "\n" & firstDifference(a, b)
@@ -80,12 +91,22 @@ proc main(): int {.raises.} =
     return 2
   var failures = 0
   for i in 3 ..< args.len:
+    if not fileExists(args[i]):
+      echo "FAILED  " & args[i] & ": there is no such file"
+      inc failures
+      continue
     let expected = run(args[0], args[i], args[2])
     let got = run(args[1], args[i], args[2])
     var good = report("output", expected.output, got.output)
     if not report("message", expected.message, got.message): good = false
     if expected.code != got.code:
       echo "  exit code " & $expected.code & " and " & $got.code
+      good = false
+    if not hasRun(expected.code) or not hasRun(got.code):
+      echo "  did not run to its end, exit codes " & $expected.code & " and " & $got.code
+      good = false
+    if expected.code == 1 and not isUncaught(args[i]):
+      echo "  stopped with an error in both programs"
       good = false
     echo (if good: "ok      " else: "FAILED  ") & args[i]
     if not good: inc failures

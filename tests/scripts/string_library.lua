@@ -33,3 +33,12 @@ for _, f in ipairs{"%d", "%", "%y", "%10", "%0100d", "%100d", "%.100f", "%#d", "
   print(f, pcall(string.format, f, 1))
 end
 try(string.format); try(string.format, "%d"); try(string.format, "%d", "x"); try(string.format, "%d", 1.5); try(string.format, "%s"); try(string.format, "%q", {}); try(string.format, "%5s", "a\0"); try(string.format, "%c", "x"); try(string.format, "%f", {})
+for _, s in ipairs {"", "a", "ab", "abcdefghijklmnop"} do
+  for _, sep in ipairs {"", ",", "<separator>"} do
+    for _, n in ipairs {-1, 0, 1, 2, 3, 4, 5, 7, 8, 9, 31, 33, 100} do
+      local parts = {} for i = 1, n do parts[i] = s end
+      assert(s:rep(n, sep) == table.concat(parts, sep))
+    end
+  end
+end
+print(string.rep(5, 3), string.rep(1.5, 1), ("x"):rep(2, 7))

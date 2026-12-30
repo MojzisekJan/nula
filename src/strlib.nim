@@ -7,11 +7,7 @@ import value, numbers, opcodes, tables, state, vm, arith, args, patterns, format
 
 proc endPosition(L: State; base, n, arg: int; default: int64; len: int): int64 {.raises.} =
   ## The last position of a range, at most `len`.
-  let i = optionalInt(L, base, n, arg, default)
-  if i > int64(len): int64(len)
-  elif i >= 0: i
-  elif i < -int64(len): 0'i64
-  else: int64(len) + i + 1
+  min(position(optionalInt(L, base, n, arg, default), len), int64(len))
 
 # ---- simple functions ----
 
@@ -27,38 +23,28 @@ proc strSub(L: State; base, n: int): int {.nimcall, raises.} =
   push(L, cutText(at(textOf(s), int(first) - 1), int(last - first) + 1))
   result = 1
 
-proc strReverse(L: State; base, n: int): int {.nimcall, raises.} =
+template pushChanged(L: State; base, n: int; changed: untyped) =
+  ## Pushes a string with the length of the argument. `changed` gives the character at `i` of the text `p`.
   let s = checkStr(L, base, n, 1)
-  let len = s.s.len
+  let len {.inject.} = s.s.len
   checkMemory(L, len)
-  let p = textOf(s)
+  let p {.inject.} = textOf(s)
   var r = newText(len)
   let to = beginStore(r, len)
-  for i in 0 ..< len: to[i] = p[len - 1 - i]
+  for i {.inject.} in 0 ..< len: to[i] = changed
   endStore(r)
   push(L, vStr(r))
+
+proc strReverse(L: State; base, n: int): int {.nimcall, raises.} =
+  pushChanged(L, base, n, p[len - 1 - i])
   result = 1
 
 proc strLower(L: State; base, n: int): int {.nimcall, raises.} =
-  let s = checkStr(L, base, n, 1)
-  checkMemory(L, s.s.len)
-  let p = textOf(s)
-  var r = newText(s.s.len)
-  let to = beginStore(r, s.s.len)
-  for i in 0 ..< s.s.len: to[i] = lower(p[i])
-  endStore(r)
-  push(L, vStr(r))
+  pushChanged(L, base, n, lower(p[i]))
   result = 1
 
 proc strUpper(L: State; base, n: int): int {.nimcall, raises.} =
-  let s = checkStr(L, base, n, 1)
-  checkMemory(L, s.s.len)
-  let p = textOf(s)
-  var r = newText(s.s.len)
-  let to = beginStore(r, s.s.len)
-  for i in 0 ..< s.s.len: to[i] = upper(p[i])
-  endStore(r)
-  push(L, vStr(r))
+  pushChanged(L, base, n, upper(p[i]))
   result = 1
 
 proc strRep(L: State; base, n: int): int {.nimcall, raises.} =
@@ -66,17 +52,26 @@ proc strRep(L: State; base, n: int): int {.nimcall, raises.} =
   let count = checkInt(L, base, n, 2)
   let sep = if isAbsent(L, base, n, 3): "" else: checkString(L, base, n, 3)
   result = 1
-  let size = int64(s.s.len + sep.len)
+  let size = s.s.len + sep.len
   if count <= 0 or size == 0:
     push(L, vStr(""))
     return
-  if size > MaxText div count: failNative(L, "resulting string too large")
-  checkMemory(L, int(size * count))
-  var r = newStringOfCap(int(size * count))
-  for i in 1'i64 ..< count:
-    r.add s.s
-    r.add sep
-  r.add s.s
+  if int64(size) > MaxText div count: failNative(L, "resulting string too large")
+  if count == 1:
+    push(L, L.stack[base])
+    return
+  let total = size * int(count) - sep.len
+  checkMemory(L, total)
+  var r = newText(total)
+  let to = beginStore(r, total)
+  copyMem(to, textOf(s), s.s.len)
+  if sep.len > 0: copyMem(at(to, s.s.len), readRawData(sep), sep.len)
+  var done = size
+  while done < total:           # each time as much as is there already
+    let n = min(done, total - done)
+    copyMem(at(to, done), to, n)
+    done = done + n
+  endStore(r)
   push(L, vStr(r))
 
 proc strByte(L: State; base, n: int): int {.nimcall, raises.} =
@@ -146,13 +141,17 @@ proc strFind(L: State; base, n: int): int {.nimcall, raises.} = find(L, base, n,
 proc strMatch(L: State; base, n: int): int {.nimcall, raises.} = find(L, base, n, false)
 
 proc nextMatch(L: State; base, n: int): int {.nimcall, raises.} =
-  ## The iterator of gmatch. It belongs to the text, the pattern, the next place and the end of the last match.
+  ## The iterator of gmatch. It belongs to the text, the pattern, the next place, the end of the last match
+  ## and what `prepare` has found, -1 before the first call.
   let me = L.stack[base - 1].nat
   var m {.noinit.}: Matcher
   start(m, me.up[0].s, me.up[1].s)
   let previous = int(me.up[3].i)
   var i = int(me.up[2].i) - 1
-  if i < m.srcLen: prepare(L, m, 0)
+  if me.up[4].i >= 0: usePrepared(m, me.up[4].i)
+  elif i < m.srcLen:
+    prepare(L, m, 0)
+    me.up[4] = vInt(prepared(m))
   while i < m.srcLen:
     i = nextStart(m, i + 1)
     restart m
@@ -168,7 +167,7 @@ proc strGmatch(L: State; base, n: int): int {.nimcall, raises.} =
   let s = checkStr(L, base, n, 1)
   let p = checkStr(L, base, n, 2)
   let start = min(startPosition(optionalInt(L, base, n, 3, 1), s.s.len) - 1, int64(s.s.len) + 1)
-  push(L, newNative("gmatch iterator", nextMatch, @[vStr(s), vStr(p), vInt(start), vInt(-1)]))
+  push(L, newNative("gmatch iterator", nextMatch, @[vStr(s), vStr(p), vInt(start), vInt(-1), vInt(-1)]))
   result = 1
 
 proc addExpanded(L: State; r: var string; m: Matcher; text: StrObj; first, last: int) {.raises.} =
@@ -240,6 +239,7 @@ proc strGsub(L: State; base, n: int): int {.nimcall, raises.} =
       inc count
       let v = if by.kind == kStr: by else: replacement(L, m, by, i, last)
       if truthy(v):
+        if copied == 0 and r.len == 0: r = takeScratch()
         addBytes(r, at(m.src, copied), i - copied)
         if by.kind == kStr: addExpanded(L, r, m, by.s, i, last)
         elif v.kind == kStr: r.add v.s.s
@@ -255,7 +255,7 @@ proc strGsub(L: State; base, n: int): int {.nimcall, raises.} =
   if copied > 0 or r.len > 0:
     checkMemory(L, r.len + m.srcLen - copied)
     addBytes(r, at(m.src, copied), m.srcLen - copied)
-    push(L, vStr(r))
+    push(L, finished(r))
   else: push(L, vStr(s))
   push(L, vInt(count))
   result = 2

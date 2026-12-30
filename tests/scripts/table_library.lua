@@ -30,3 +30,39 @@ local log = {}
 local proxy = setmetatable({}, {__index = function(_, i) log[#log + 1] = "r" .. i; if i <= 3 then return i * 10 end end, __newindex = function(_, i, v) log[#log + 1] = "w" .. i .. "=" .. tostring(v) end, __len = function() return 3 end})
 table.insert(proxy, 1, "new"); print(list(log)); log = {}; print(table.remove(proxy, 1), list(log)); print(table.concat(proxy, "-"), table.unpack(proxy))
 try(table.insert, setmetatable({}, {__len = function() return "x" end}), 1); try(table.concat, setmetatable({}, {__len = function() return 1.5 end})); print(#table.pack(table.unpack(setmetatable({}, {__len = function() return 2 end}))))
+-- insert, remove and move against the same with single assignments, with values that are freed and in both parts of a table
+do
+  local function plain(t, n) local r = {} for i = 1, n do r[i] = type(t[i]) == "table" and t[i][1] or tostring(t[i]) end return table.concat(r, " ") end
+  local seed = 7
+  local function random(n) seed = seed * 1103515245 + 12345 & 0x7fffffff return seed // 65536 % n + 1 end
+  local a, b = {}, {}
+  for step = 1, 3000 do
+    local n, what = #a, random(5)
+    assert(n == #b)
+    if what <= 3 and n < 40 then
+      local at, v = random(n + 1), random(3) == 1 and step or random(2) == 1 and "text number " .. step or {step}
+      table.insert(a, at, v)
+      for i = n, at, -1 do b[i + 1] = b[i] end b[at] = v
+    elseif n > 0 then
+      local at = random(n)
+      local v = b[at]
+      for i = at, n do b[i] = b[i + 1] end
+      assert(rawequal(table.remove(a, at), v))
+    end
+    assert(plain(a, #a + 1) == plain(b, #b + 1))
+  end
+  for step = 1, 500 do
+    local x, y = {}, {}
+    for i = 1, 12 do x[i] = random(4) > 1 and {i} or nil y[i] = random(4) > 1 and "y" .. i or nil end
+    local first, last, to = random(8), random(12), random(10)
+    local want = {}
+    for i = 1, 30 do want[i] = plain({(step % 2 == 0 and x or y)[i]}, 1) end
+    for i = first, last do want[to + i - first] = plain({x[i]}, 1) end
+    local r = step % 2 == 0 and table.move(x, first, last, to) or table.move(x, first, last, to, y)
+    for i = 1, 30 do assert(plain({r[i]}, 1) == want[i]) end
+  end
+  local weak = setmetatable({}, {__mode = "v"})
+  local t = {} for i = 1, 5 do t[i] = {} weak[i] = t[i] end
+  table.remove(t, 2) table.insert(t, 1, 0) table.move(t, 4, 5, 1) collectgarbage()
+  for i = 1, 5 do io.write(weak[i] and "kept " or "freed ") end print(#t)
+end

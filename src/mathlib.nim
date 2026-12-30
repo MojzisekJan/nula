@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, tables, state, vm, args
+import value, numbers, tables, state, vm, args, texts
 
 const Pi = 3.141592653589793
 
@@ -138,7 +138,7 @@ proc mathMax(L: State; base, n: int): int {.nimcall, raises.} =
 proc mathType(L: State; base, n: int): int {.nimcall, raises.} =
   checkAny(L, base, n, 1)
   let kind = L.stack[base].kind
-  push(L, (if kind == kInt: vStr("integer") elif kind == kFloat: vStr("float") else: vNil()))
+  push(L, (if kind == kInt: shortText("integer") elif kind == kFloat: shortText("float") else: vNil()))
   result = 1
 
 proc mathPow(L: State; base, n: int): int {.nimcall, raises.} =

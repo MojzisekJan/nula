@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, chars, tables, state, vm, baselib, args, files
+import value, numbers, chars, tables, state, vm, baselib, args, files, texts
 
 const
   Input = "_IO_input"
@@ -88,7 +88,7 @@ proc ioType(L: State; base, n: int): int {.nimcall, raises.} =
   checkAny(L, base, n, 1)
   let v = L.stack[base]
   if not isFile(L, v): push(L, vNil())
-  else: push(L, vStr(if v.ud.file.kind == hkClosed: "closed file" else: "file"))
+  else: push(L, shortText(if v.ud.file.kind == hkClosed: "closed file" else: "file"))
   result = 1
 
 proc fileToString(L: State; base, n: int): int {.nimcall, raises.} =
@@ -166,9 +166,7 @@ proc readNumber(L: State; f: CFile): bool {.raises.} =
 
 proc readLine(L: State; f: CFile; keepEnd: bool): bool {.raises.} =
   var s = ""
-  let ended = readLineOf(f, s)
-  result = ended or s.len > 0
-  if ended and keepEnd: s.add '\n'
+  result = readLineOf(f, s, keepEnd) or s.len > 0
   push(L, vStr(s))
 
 proc readFormat(L: State; f: CFile; base, n, arg: int): bool {.raises.} =
@@ -182,7 +180,8 @@ proc readFormat(L: State; f: CFile; base, n, arg: int): bool {.raises.} =
       result = c >= 0
     else:
       if count < 0 or count > int64(MaxText): failPlain(L, "not enough memory")
-      result = readBytes(f, s, int(count)) > 0
+      s = readBytes(f, int(count))
+      result = s.len > 0
     push(L, vStr(s))
     return
   let format = checkString(L, base, n, arg)
@@ -226,9 +225,10 @@ proc nextLine(L: State; base, n: int): int {.nimcall, raises.} =
   if h.file.kind == hkClosed: failNative(L, "file is already closed")
   let count = L.stack[base - 1].nat.up.len - 2
   let first = L.top
-  if not hasRoom(L, count): failNative(L, "stack overflow (too many arguments)")
+  if not hasRoom(L, count + 1): failNative(L, "stack overflow (too many arguments)")
+  push(L, vNil())               # messages count the file as the first argument
   for i in 0 ..< count: push(L, bound(L, base, 2 + i))
-  result = readAll(L, h.file.f, first, count, 1)
+  result = readAll(L, h.file.f, first, count + 1, 2)
   if truthy(L.stack[L.top - result]): return
   if result > 1: failNative(L, toText(L, L.stack[L.top - result + 1]))
   if truthy(bound(L, base, 1)): discard closeHandle(L, h)

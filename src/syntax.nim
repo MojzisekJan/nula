@@ -62,6 +62,9 @@ type
 
   Variable* = object
     name*: string
+    word*: int32        ## the name as a word of the lexer, -1 for a variable without a name
+    hidden*: int32      ## the variable with the same name that is visible again when this one goes, or -1
+    level*: int32       ## how many functions enclose the one that it belongs to
     attrib*: Attrib
     captured*: bool     ## a closure uses it, so it lives in a cell
     constant*: int32    ## node of the value for atConstant
@@ -69,12 +72,13 @@ type
 
   Upvalue* = object
     name*: string
+    word*: int32
     fromLocal*: bool
     source*: int32      ## a variable, or an upvalue of the enclosing function
     attrib*: Attrib
 
   Label* = object
-    name*: string
+    word*: int32        ## the name
     line*: int
     active*: int        ## number of active variables where it stands
     pc*: int            ## set by the code generator, -1 before

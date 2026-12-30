@@ -290,3 +290,4 @@ proc variableName*(L: State; reg: int): string =
   let f = addr L.frames[L.nf - 1]
   let p {.cursor.} = L.stack[int(f.fn)].cl.p
   result = registerName(p, pcOf(L, f), reg).name
+  if result.len == 0: result = "(temporary)"            # a chunk without debug information

@@ -217,3 +217,10 @@ for _ in string.gmatch("text", "%", 9) do end print(pcall(string.gmatch("text", 
 print(pcall(string.format, "%012c", "x")) print(pcall(string.format, "%#5d", "x")) print(pcall(string.format, "%.3c"))
 print(pcall(string.format, "%5.2c", 65)) print(pcall(string.format, "%#a", "x")) print(pcall(string.format, "%5.200f", "x"))
 print(pcall(string.format, "%q", 1)) print(pcall(string.format, "%-q")) print(pcall(string.format, "%.5p", {})) print(pcall(string.format, "%05s", {}))
+-- what a searcher gives instead of a loader is a part of the message, also a number
+do
+  local all = package.searchers
+  package.searchers = {function() return 5 end, function() return 1.5 end, function() return "\n\ttext" end, function() return true end, function() end}
+  print(pcall(require, "no such module"))
+  package.searchers = all
+end

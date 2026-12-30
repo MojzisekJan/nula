@@ -3,8 +3,10 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, chars, bytes, state, args, baselib, patterns
+import value, numbers, chars, bytes, state, args, baselib, patterns, texts
 
+proc printCharacter(buf: ptr char; n: csize_t; fmt: cstring; v: cint): cint {.
+  importc: "snprintf", header: "<stdio.h>", varargs.}
 proc printInt(buf: ptr char; n: csize_t; fmt: cstring; v: clonglong): cint {.
   importc: "snprintf", header: "<stdio.h>", varargs.}
 proc printFloat(buf: ptr char; n: csize_t; fmt: cstring; v: cdouble): cint {.
@@ -38,15 +40,20 @@ proc checkSpec(L: State; spec: string; flags: set[char]; precision: bool) {.rais
 
 proc withLength(spec: string): string =
   ## For 64 bits: %5d becomes %5lld.
-  result = substr(spec, 0, spec.len - 2) & "ll" & substr(spec, spec.len - 1)
+  result = spec
+  let conversion = spec[spec.len - 1]
+  result[spec.len - 1] = 'l'
+  result.add 'l'
+  result.add conversion
 
 proc addQuoted(s: var string; text: string) =
   s.add '"'
+  let p = readRawData(text)
   var copied = 0                # the text before it is in `s`
   for i in 0 ..< text.len:
-    let c = text[i]
+    let c = p[i]
     if c >= ' ' and c != '"' and c != '\\' and c != '\127': continue
-    addBytes(s, at(readRawData(text), copied), i - copied)
+    addBytes(s, at(p, copied), i - copied)
     copied = i + 1
     if c == '"' or c == '\\' or c == '\n':
       s.add '\\'
@@ -57,7 +64,7 @@ proc addQuoted(s: var string; text: string) =
       if i + 1 < text.len and isDigit(text[i + 1]):
         for j in code.len ..< 3: s.add '0'
       s.add code
-  addBytes(s, at(readRawData(text), copied), text.len - copied)
+  addBytes(s, at(p, copied), text.len - copied)
   s.add '"'
 
 proc addNumber(s: var string; spec: string; v: Value) =
@@ -125,7 +132,7 @@ proc addPointer(L: State; s: var string; spec: string; v: Value) {.raises.} =
 proc addCharacter(s: var string; spec: string; code: int64) =
   var b {.noinit.}: Buffer
   var f = spec
-  let n = printInt(addr b[0], csize_t(BufferSize), toCString(f), clonglong(code and 255))
+  let n = printCharacter(addr b[0], csize_t(BufferSize), toCString(f), cint(code and 255))
   addBuffer(s, b, n)
 
 proc nextSpec(L: State; format: string; start: int): string {.raises.} =
@@ -168,7 +175,7 @@ proc strFormat*(L: State; base, n: int): int {.nimcall, raises.} =
   let whole = checkStr(L, base, n, 1)
   let format = whole.s
   let p = textOf(whole)
-  var s = newStringOfCap(format.len + 16)
+  var s = takeScratch()
   var arg = 1
   var i = 0
   while i < format.len:
@@ -198,5 +205,5 @@ proc strFormat*(L: State; base, n: int): int {.nimcall, raises.} =
       if spec.len == 1 or not isLetter(spec[spec.len - 1]):
         failNative(L, "invalid conversion '" & spec & "' to 'format'")
       addItem(L, s, spec, base, n, arg)
-  push(L, vStr(s))
+  push(L, finished(s))
   result = 1

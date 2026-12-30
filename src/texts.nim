@@ -53,7 +53,29 @@ proc cutText*(p: Text; len: int): Value =
     place.text = newStr(textFrom(p, len))
   result = vStr(place.text)
 
+proc shortText*(s: string): Value =
+  ## For fixed texts that a program asks for again and again.
+  cutText(readRawData(s), s.len)
+
+# ---- results of unknown length ----
+
+const KeptScratch = 4096
+
+var scratch: string
+
+proc takeScratch*(): string =
+  ## An empty string with room that an earlier result has left. `finished` gives the room back.
+  result = move(scratch)
+  shrink(result, 0)
+
+proc finished*(s: sink string): Value =
+  ## The text of `s` without unused room, except behind a long one.
+  if s.len > KeptScratch: return vStr(s)
+  result = vStr(textFrom(readRawData(s), s.len))
+  scratch = s
+
 proc dropCutTexts*() =
+  scratch = ""
   for i in 0 ..< Places:
     places[i].text = nil
     places[i].len = 0

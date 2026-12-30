@@ -1687,8 +1687,9 @@ proc run(L: State) {.raises.} =
       of opSetList:
         label "opSetList"
         let t {.cursor.} = regs[int(i.a)].t
-        let count = if i.b >= 0: int(i.b) else: L.top - base() - int(i.a) - 1
-        let first = int(i.c) * FieldsPerFlush
+        let wanted = int(i.b) and 255
+        let count = if wanted != AllItems: wanted else: L.top - base() - int(i.a) - 1
+        let first = (int(i.b) shr 8 shl 16 or int(i.c)) * FieldsPerFlush
         if count >= 1 shl 16:
           savePc()
           checkMemory(L, (first + count) * sizeof(Value))

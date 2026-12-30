@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, tables, state, vm, args, files
+import value, numbers, tables, state, vm, args, files, bytes
 
 type
   Tm {.importc: "struct tm", header: "<time.h>".} = object
@@ -111,16 +111,19 @@ proc osClock(L: State; base, n: int): int {.nimcall, raises.} =
   push(L, vFloat(float(cClock()) / float(cClocksPerSec)))
   result = 1
 
-proc setFields(t: LuaTable; tm: Tm) =
-  setStr(t, "year", vInt(int64(tm.tm_year) + 1900))
-  setStr(t, "month", vInt(int64(tm.tm_mon) + 1))
-  setStr(t, "day", vInt(int64(tm.tm_mday)))
-  setStr(t, "hour", vInt(int64(tm.tm_hour)))
-  setStr(t, "min", vInt(int64(tm.tm_min)))
-  setStr(t, "sec", vInt(int64(tm.tm_sec)))
-  setStr(t, "yday", vInt(int64(tm.tm_yday) + 1))
-  setStr(t, "wday", vInt(int64(tm.tm_wday) + 1))
-  if int(tm.tm_isdst) >= 0: setStr(t, "isdst", vBool(int(tm.tm_isdst) != 0))
+proc setField(L: State; t: Value; name: string; v: Value) {.raises.} =
+  if t.t.meta == nil: setStr(t.t, name, v) else: setIndex(L, t, vStr(name), v)
+
+proc setFields(L: State; t: Value; tm: Tm) {.raises.} =
+  setField(L, t, "year", vInt(int64(tm.tm_year) + 1900))
+  setField(L, t, "month", vInt(int64(tm.tm_mon) + 1))
+  setField(L, t, "day", vInt(int64(tm.tm_mday)))
+  setField(L, t, "hour", vInt(int64(tm.tm_hour)))
+  setField(L, t, "min", vInt(int64(tm.tm_min)))
+  setField(L, t, "sec", vInt(int64(tm.tm_sec)))
+  setField(L, t, "yday", vInt(int64(tm.tm_yday) + 1))
+  setField(L, t, "wday", vInt(int64(tm.tm_wday) + 1))
+  if int(tm.tm_isdst) >= 0: setField(L, t, "isdst", vBool(int(tm.tm_isdst) != 0))
 
 proc field(L: State; t: Value; name: string; default, delta: int64): cint {.raises.} =
   ## Without a default the field must be there.
@@ -150,7 +153,7 @@ proc osTime(L: State; base, n: int): int {.nimcall, raises.} =
     let dst = getIndex(L, v, vStr("isdst"))
     tm.tm_isdst = cint(if dst.kind == kNil: -1 elif truthy(dst): 1 else: 0)
     t = cMktime(addr tm)
-    setFields(v.t, tm)
+    setFields(L, v, tm)
   if t == -1: failNative(L, "time result cannot be represented in this installation")
   push(L, vInt(t))
   result = 1
@@ -189,7 +192,7 @@ proc formatted(L: State; s: string; first: int; tm: var Tm): string {.raises.} =
     if len == 0: argError(L, 1, "invalid conversion specifier '" & substr(s, i) & "'")
     var conversion = substr(s, i, i + len)
     let count = int(cStrftime(addr buffer[0], csize_t(Size), toCString(conversion), addr tm))
-    for j in 0 ..< count: result.add buffer[j]
+    addBytes(result, cast[Text](addr buffer[0]), count)
     i = i + len + 1
 
 proc osDate(L: State; base, n: int): int {.nimcall, raises.} =
@@ -201,9 +204,9 @@ proc osDate(L: State; base, n: int): int {.nimcall, raises.} =
   if r == nil: failNative(L, "date result cannot be represented in this installation")
   let first = if isUtc: 1 else: 0
   if substr(s, first) == "*t":
-    let fields = newTable(0, 9)
-    setFields(fields, tm)
-    push(L, vTable(fields))
+    let fields = vTable(newTable(0, 9))
+    setFields(L, fields, tm)
+    push(L, fields)
   else: push(L, vStr(formatted(L, s, first, tm)))
   result = 1
 

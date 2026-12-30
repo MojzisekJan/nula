@@ -1081,25 +1081,38 @@ static W length(W x) {
   if (!IS(x,TABLE)) typeFailure("get length of",x);
   return integer(rawLength(T(x)));
 }
-static void checkOperands(W a,W b,W origins,int bits);
-#define ARITH(name,op,method) FAST W name(W a,W b) { \
+static _Noreturn void operandFailure(W a,W b,W origins,int bits);
+/* The value of an operator whose operands are not both numbers, or for
+ * the last five not both integers. Apart from the loops of a program,
+ * and with the name of the event known to the C compiler. */
+#define OPERATOR_META(op,event,bits) \
+  static __attribute__((noinline)) W op##Meta(W a,W b,W origins) { \
+    W fn=binaryMeta(a,b,event); \
+    if (fn) return callMeta(fn,a,b,event); \
+    operandFailure(a,b,origins,bits); }
+OPERATOR_META(add,"__add",0)
+OPERATOR_META(sub,"__sub",0)
+OPERATOR_META(mul,"__mul",0)
+OPERATOR_META(divide,"__div",0)
+OPERATOR_META(dynMod,"__mod",0)
+OPERATOR_META(dynIdiv,"__idiv",0)
+OPERATOR_META(power,"__pow",0)
+OPERATOR_META(band,"__band",1)
+OPERATOR_META(bor,"__bor",1)
+OPERATOR_META(bxor,"__bxor",1)
+OPERATOR_META(shiftLeft,"__shl",1)
+OPERATOR_META(shiftRight,"__shr",1)
+#undef OPERATOR_META
+#define ARITH(name,op) FAST W name(W a,W b) { \
   if (a & b & 1) return integer((a>>1) op (b>>1)); \
-  if (!numericTag(a) || !numericTag(b)) { \
-    W fn=binaryMeta(a,b,method); \
-    if (fn) return callMeta(fn,a,b,method); \
-    checkOperands(a,b,NIL,0); \
-  } \
+  if (!numericTag(a) || !numericTag(b)) return name##Meta(a,b,NIL); \
   if (tag(a)==INT && tag(b)==INT) return integer(unbox(a) op unbox(b)); \
   return real(number(a) op number(b)); }
-ARITH(add,+,"__add")
-ARITH(sub,-,"__sub")
-ARITH(mul,*,"__mul")
+ARITH(add,+)
+ARITH(sub,-)
+ARITH(mul,*)
 static W divide(W a,W b) {
-  if (!numericTag(a) || !numericTag(b)) {
-    W fn=binaryMeta(a,b,"__div");
-    if (fn) return callMeta(fn,a,b,"__div");
-    checkOperands(a,b,NIL,0);
-  }
+  if (!numericTag(a) || !numericTag(b)) return divideMeta(a,b,NIL);
   return real(number(a)/number(b));
 }
 static W floordiv(W a,W b,int mod) {
@@ -1140,43 +1153,38 @@ static W lengthNamed(W x,W origins) {
   return length(x);
 }
 static W exactInteger(W x);
-static void checkOperands(W a,W b,W origins,int bits) {
+static _Noreturn void operandFailure(W a,W b,W origins,int bits) {
   const char *op=bits ? "perform bitwise operation on" : "perform arithmetic on";
   if (!numericTag(a)) operandError(op,a,origins,0);
   if (!numericTag(b)) operandError(op,b,origins,1);
-  if (bits && (!exactInteger(a) || !exactInteger(b))) {
-    char msg[512];
-    snprintf(msg,sizeof msg,"number%s has no integer representation",originAt(origins,exactInteger(a)?1:0));
-    failAt(msg);
-  }
+  char msg[512];
+  snprintf(msg,sizeof msg,"number%s has no integer representation",originAt(origins,exactInteger(a)?1:0));
+  failAt(msg);
 }
 static W power(W,W), band(W,W), bor(W,W), bxor(W,W), shiftLeft(W,W), shiftRight(W,W), bnot(W);
 static inline W dynMod(W,W), dynIdiv(W,W);
-#define NAMED_BINARY(op,method,bits) FAST W op##Named(W a,W b,W origins) { \
-  if (!(a&b&1) && (bits ? !exactInteger(a) || !exactInteger(b) : !numericTag(a) || !numericTag(b))) { \
-    W fn=binaryMeta(a,b,method); \
-    if (fn) return callMeta(fn,a,b,method); \
-    checkOperands(a,b,origins,bits); \
-  } \
+#define NAMED_BINARY(op,bits) FAST W op##Named(W a,W b,W origins) { \
+  if (!(a&b&1) && (bits ? !exactInteger(a) || !exactInteger(b) : !numericTag(a) || !numericTag(b))) \
+    return op##Meta(a,b,origins); \
   return op(a,b); }
-NAMED_BINARY(add,"__add",0)
-NAMED_BINARY(sub,"__sub",0)
-NAMED_BINARY(mul,"__mul",0)
-NAMED_BINARY(divide,"__div",0)
-NAMED_BINARY(dynMod,"__mod",0)
-NAMED_BINARY(dynIdiv,"__idiv",0)
-NAMED_BINARY(power,"__pow",0)
-NAMED_BINARY(band,"__band",1)
-NAMED_BINARY(bor,"__bor",1)
-NAMED_BINARY(bxor,"__bxor",1)
-NAMED_BINARY(shiftLeft,"__shl",1)
-NAMED_BINARY(shiftRight,"__shr",1)
+NAMED_BINARY(add,0)
+NAMED_BINARY(sub,0)
+NAMED_BINARY(mul,0)
+NAMED_BINARY(divide,0)
+NAMED_BINARY(dynMod,0)
+NAMED_BINARY(dynIdiv,0)
+NAMED_BINARY(power,0)
+NAMED_BINARY(band,1)
+NAMED_BINARY(bor,1)
+NAMED_BINARY(bxor,1)
+NAMED_BINARY(shiftLeft,1)
+NAMED_BINARY(shiftRight,1)
 #undef NAMED_BINARY
 static W bnotNamed(W x,W origins) {
-  if (!(x&1)) {
-    W fn=exactInteger(x) ? NIL : meta(x,"__bnot");
+  if (!(x&1) && !exactInteger(x)) {
+    W fn=meta(x,"__bnot");
     if (fn) return callMeta(fn,x,x,"__bnot");
-    checkOperands(x,x,origins,1);
+    operandFailure(x,x,origins,1);
   }
   return bnot(x);
 }

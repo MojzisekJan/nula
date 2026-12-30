@@ -105,20 +105,12 @@ BUILTIN(tonumber) {
 
 /* Arithmetic operators perform string coercion, bitwise operators do not. */
 static W power(W a,W b) {
-  if (!numericTag(a) || !numericTag(b)) {
-    W fn=binaryMeta(a,b,"__pow");
-    if (fn) return callMeta(fn,a,b,"__pow");
-    checkOperands(a,b,NIL,0);
-  }
+  if (!numericTag(a) || !numericTag(b)) return powerMeta(a,b,NIL);
   double base=number(a), exponent=number(b);
   return real(exponent==2.0 ? base*base : pow(base,exponent));
 }
 static W dynamicDivision(W a,W b,int mod) {
-  if (!numericTag(a) || !numericTag(b)) {
-    W fn=binaryMeta(a,b,mod ? "__mod" : "__idiv");
-    if (fn) return callMeta(fn,a,b,mod ? "__mod" : "__idiv");
-    checkOperands(a,b,NIL,0);
-  }
+  if (!numericTag(a) || !numericTag(b)) return mod ? dynModMeta(a,b,NIL) : dynIdivMeta(a,b,NIL);
   if (tag(a)==INT && tag(b)==INT) return floordiv(a,b,mod);
   double x=number(a), y=number(b);
   if (!mod) return real(floor(x/y));

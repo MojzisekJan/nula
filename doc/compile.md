@@ -185,21 +185,21 @@ compile the emitted IR with the matching C backend.
 Run `tests/native-compat.sh` to check the unmodified regression scripts
 and feature cases with `--fast-build`. The CSV separates compilation
 from execution, compares the exit status and both output streams, and
-flags the invalid syntax fixture. Two tests relaunch the interpreter
+flags the invalid syntax fixture. Three tests relaunch the interpreter
 itself and are compile-only. The runner executes trusted scripts which
 can create temporary files and run shell commands.
 
 Both executables receive the same process name (`argv[0]` is `lua`) so
 the diagnostic prefix is comparable. The runner compares raw output.
-On Linux x86-64 with Lua 5.4.9 as reference, both modes linked all 76
+On Linux x86-64 with Lua 5.4.9 as reference, both modes linked all 79
 valid scripts in `tests/scripts` and rejected the invalid source fixture.
 
 | Mode | Independent scripts matching exactly | Feature tests matching exactly |
 | --- | ---: | ---: |
-| Default, no compiler needed at run time | 52/74 | 6/6 |
-| `--dynamic-load` | 70/74 | 6/6 |
+| Default, no compiler needed at run time | 52/76 | 6/6 |
+| `--dynamic-load` | 72/76 | 6/6 |
 
-In the default mode nine scripts differed in exit status, nine more in
+In the default mode ten scripts differed in exit status, ten more in
 stdout and four more only in stderr. Programs that create arbitrary new
 source at run time need the compiler worker. With it four scripts
 differ. `collector_steps` and `removed_keys` check what one call of
@@ -223,17 +223,19 @@ tests/native-official.sh /path/to/lua-5.4.9-tests /path/to/lua5.4 bin/lua > offi
 All 31 files linked in a separate isolated check with the same flags
 during development. Four skip their main checks under these settings
 (`api`, `big`, `code`, `main`) and two are helpers (`tracegc`, `bwcoercion`).
-Of the remaining 25, 21 passed their assertions. Of those, 17 also
+Of the remaining 25, 23 passed their assertions. Of those, 19 also
 matched stdout. The others print timings, random values or recursion
 counts (`sort`, `math`, `cstack`, `files`). This check is separate from the
 interpreter's official suite.
 
-- `db` failed a check of the lines that a hook sees. `errors` failed a
-  check of a message about a tail call.
-- `constructs` and `gc` exceeded the 60-second limit used for these
-  cases. `constructs` and `locals` generate and execute many distinct
-  chunks, `locals` passes with a limit of 500 seconds. The timeouts leave
-  the remaining assertions unverified.
+- `db` failed where `debug.getlocal` looks at the value of a part of an
+  expression in a function that is running. Native code keeps such values
+  in registers of the processor. The rest of the file is unverified.
+- `gc` failed where the memory has to be lower right after
+  `collectgarbage("step")`. A native program collects at its next safe
+  place. The rest of the file is unverified.
+- `constructs` and `locals` generate and execute many distinct chunks and
+  need several minutes, more than the usual limit.
 
 A separate smoke test compiled 82 single-file library entry points from
 a local Lua corpus with `--fast-build --dynamic-load`. Each ran in an

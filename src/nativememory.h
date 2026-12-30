@@ -272,7 +272,7 @@ static void collectWith(W count,W *locals) {
   W kind=callKind, name=callName;
   mark(library); markExtra();
   mark(nextIterator); mark(indexIterator); mark(packN);
-  mark(methods); mark(filemethods); mark(stringMeta); mark(fileMeta);
+  mark(memoryMessage); mark(methods); mark(filemethods); mark(stringMeta); mark(fileMeta);
   mark(closeStack); mark(callName);
   for (W i=0;i<nconstants;i++) mark(constants[i]);
   if (locals) for (W i=0;i<count;i++) mark(locals[i]);

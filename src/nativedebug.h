@@ -520,10 +520,9 @@ static W messageWithTrace(W value) {
 }
 static _Noreturn void uncaught(W value) {
   static int handling;
-  W message;
-  if (handling++) message=text("error in error handling");
-  else {
-    message=messageWithTrace(value);
+  W message=NIL;
+  if (!handling++) {
+    message=value==memoryMessage ? value : messageWithTrace(value);
     traceTop=NULL;
     message=runClosers(0,message);
   }

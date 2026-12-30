@@ -950,7 +950,7 @@ proc expose(dest,name,fn: string): string =
   "member(" & dest & ",\"" & name & "\",d_" & fn & ");\n"
 
 proc libraries(): string =
-  result = "library=table(); methods=table(); filemethods=table();\n"
+  result = "memoryMessage=text(\"not enough memory\"); library=table(); methods=table(); filemethods=table();\n"
   for name in ["print","type","assert","error","select","tostring","pcall","xpcall","pairs","ipairs","next","setmetatable"]:
     result.add expose("library",name,name)
   result.add "W tablib=table(), mathlib=table(); putraw(library,text(\"table\"),tablib); putraw(library,text(\"math\"),mathlib);\n"

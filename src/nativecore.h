@@ -24,6 +24,7 @@ static const char *programName;
 static W messageWithTrace(W value);
 static _Noreturn void uncaught(W value);
 static _Noreturn void failAt(const char *msg);
+static _Noreturn void raiseval(W x);
 static W runClosers(W depth,W error);
 static W runClosersHandled(W depth,W error,W handler);
 static W closeDepth, closeStack, sourceLine;
@@ -128,9 +129,16 @@ static int isptr(W x) { return x && !(x & 7); }
 static W truth(W x) { return x != NIL && x != NO; }
 static W tag(W x) { return (x & 1) ? INT : isptr(x) ? OBJ(x)->type : -1; }
 static void *checked(void *p) {
-  if (!p) { fputs("out of memory\n", stderr); exit(1); }
+  if (!p) {
+    fprintf(stderr,"%s: not enough memory\n",programName ? programName : "lua");
+    exit(1);
+  }
   return p;
 }
+/* The message exists before the memory is gone. Its handler could need
+ * more memory, so neither a handler nor a traceback runs for it. */
+static W memoryMessage;
+static __attribute__((cold)) _Noreturn void noMemory(void);
 /* Short lived values use segregated free lists. Each block remains
  * individually visible to the collector. No object moves. */
 enum { NCLASS=21, PAGE=65536, LARGE=8192 };
@@ -153,21 +161,31 @@ static Obj **large;
 static size_t nlarge, largeCapacity;
 static LargeHeader *largeHeader(Obj *o) { return (LargeHeader *)o-1; }
 static __attribute__((noinline)) Obj *acquireLarge(size_t size) {
-  LargeHeader *h=checked(calloc(1,sizeof *h+size));
+  LargeHeader *h=calloc(1,sizeof *h+size);
+  if (!h) noMemory();
   if (nlarge==largeCapacity) {
-    largeCapacity=largeCapacity ? largeCapacity*2 : 64;
-    large=checked(realloc(large,largeCapacity*sizeof *large));
+    size_t capacity=largeCapacity ? largeCapacity*2 : 64;
+    Obj **more=realloc(large,capacity*sizeof *large);
+    if (!more) {
+      free(h);
+      noMemory();
+    }
+    large=more;
+    largeCapacity=capacity;
   }
   h->place=nlarge;
   return large[nlarge++]=(Obj *)(h+1);
 }
 static __attribute__((noinline,cold)) void addPage(void) {
   if (npages==pageCapacity) {
-    pageCapacity=pageCapacity ? pageCapacity*2 : 64;
-    pages=checked(realloc(pages,pageCapacity*sizeof *pages));
+    size_t capacity=pageCapacity ? pageCapacity*2 : 64;
+    Page **more=realloc(pages,capacity*sizeof *pages);
+    if (!more) noMemory();
+    pages=more;
+    pageCapacity=capacity;
   }
   void *page;
-  if (posix_memalign(&page,PAGE,PAGE_END)) checked(NULL);
+  if (posix_memalign(&page,PAGE,PAGE_END)) noMemory();
   memset(page,0,sizeof(Page));
   pages[npages++]=page;
   available=PAGE_END;
@@ -230,7 +248,7 @@ static W real(double d) {
   return p;
 }
 static W newstr(size_t len) {
-  if (len > INT_MAX) exit(1);
+  if (len > INT_MAX) noMemory();
   W p = allocobj(STR,sizeof(Str)+len+1);
   S(p)->len = len;
   return p;
@@ -258,6 +276,10 @@ static _Noreturn void raiseval(W x) {
     longjmp(trap->jump,1);
   }
   uncaught(x);
+}
+static _Noreturn void noMemory(void) {
+  if (trap) trap->preserve=0;
+  raiseval(memoryMessage);
 }
 static _Noreturn void fail(const char *s) { raiseval(text(s)); }
 static W asint(W x) {
@@ -526,17 +548,31 @@ static void moveEntry(Table *t,W k,W v) {
     e->v=v;
   }
 }
+/* Memory for both parts of a table, before anything of it changes. Small
+ * parts have their place in the table. */
+FAST void allocateParts(Table *t,size_t count,size_t hash,W **array,Entry **map) {
+  *array=!count ? NULL : count<=4 ? t->items : calloc(count,sizeof(W));
+  if (count && !*array) noMemory();
+  *map=!hash ? NULL : (hash<=2 || (!count && hash<=4)) ? t->small : calloc(hash,sizeof(Entry));
+  if (hash && !*map) {
+    if (count>4) free(*array);
+    noMemory();
+  }
+}
 /* The split between the array and the hash, and the length hint,
  * determine which border # chooses in a sparse list. */
 static void resizeParts(Table *t,size_t count,size_t fields) {
-  Table old=*t;
   size_t hash=fields ? 1 : 0;
   while (hash<fields) hash*=2;
+  W *newArray;
+  Entry *newMap;
+  allocateParts(t,count,hash,&newArray,&newMap);
+  Table old=*t;
   t->size=t->freeIndex=hash;
   t->length=t->capacity=count;
-  t->array=!count ? NULL : count<=4 ? t->items : checked(calloc(count,sizeof(W)));
+  t->array=newArray;
   if (t->array==t->items) memset(t->array,0,count*sizeof(W));
-  t->map=!hash ? NULL : (t->size<=2 || (!count && t->size<=4)) ? t->small : checked(calloc(t->size,sizeof(Entry)));
+  t->map=newMap;
   if (t->map==t->small) memset(t->map,0,sizeof(t->small));
   allocated-=t->h.bytes;
   t->h.bytes=sizeof(Table)+(t->array==t->items ? 0 : count*sizeof(W))+
@@ -556,17 +592,20 @@ static void resizeParts(Table *t,size_t count,size_t fields) {
 FAST W sizedTable(W count,W fields) {
   W x=table();
   Table *t=T(x);
+  size_t size=fields ? 1 : 0;
+  while (size<(size_t)fields) size*=2;
+  W *array;
+  Entry *map;
+  allocateParts(t,count,size,&array,&map);
   if (count) {
     t->capacity=t->length=count;
-    t->array=count<=4 ? t->items : checked(calloc(count,sizeof(W)));
+    t->array=array;
     if (count>4) t->h.bytes+=count*sizeof(W);
   }
-  if (fields) {
-    size_t size=1;
-    while (size<(size_t)fields) size*=2;
+  if (size) {
     t->size=t->freeIndex=size;
-    t->map=(size<=2 || (!count && size<=4)) ? t->small : checked(calloc(size,sizeof(Entry)));
-    if (t->map!=t->small) t->h.bytes+=size*sizeof(Entry);
+    t->map=map;
+    if (map!=t->small) t->h.bytes+=size*sizeof(Entry);
   }
   allocated+=t->h.bytes-sizeof(Table);
   return x;
@@ -1311,7 +1350,7 @@ static W protectWithTrace(W n,W *a,int skip,int preserve) {
     nonYieldable=locked;
     nativeDepth=nesting;
     registerBase=overflowed && !previousOverflow ? MAXVALUES-HANDLER_RESERVE : base;
-    W error=skip==2 ? errorHandler(a[1],thrown) : thrown;
+    W error=skip==2 && thrown!=memoryMessage ? errorHandler(a[1],thrown) : thrown;
     error=runClosersHandled(depth,error,skip==2 ? a[1] : NIL);
     overflowed=previousOverflow;
     registerBase=base;

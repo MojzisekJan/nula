@@ -71,6 +71,12 @@ BUILTIN(close) {
   int status=closeFile(x);
   return PTR(Stream,x)->pipe ? osExecResult(status) : osFileResult(status==0,NULL);
 }
+/* __gc and __close */
+BUILTIN(finishFile) {
+  if (!n || !IS(a[0],FILEOBJ)) expected("__gc",1,"FILE*",n,a);
+  if (B(a[0])->file) d_close(0,1,a);
+  return none();
+}
 BUILTIN(ioclose) {
   if (n && !IS(a[0],FILEOBJ)) expected("io.close",1,"FILE*",n,a);
   return d_close(0,1,n ? a : &defaultOut);
@@ -242,6 +248,8 @@ BUILTIN(iolines) {
   return lineReader("io.lines",f,owned,n,a);
 }
 static void installFiles(W io) {
+  member(fileMeta,"__gc",d_finishFile);
+  member(fileMeta,"__close",d_finishFile);
   putraw(io,text("stdin"),defaultIn=stream(stdin,0));
   putraw(io,text("stdout"),defaultOut=stream(stdout,0));
   putraw(io,text("stderr"),stream(stderr,0));

@@ -4,6 +4,7 @@ include lengmodules
 const DebugLib = slurp("nativedebug.h")
 const OsLib = slurp("nativeos.h")
 const InfoLib = slurp("nativeinfo.h")
+const PackedLib = slurp("nativepacked.h")
 const DumpLib = slurp("nativedump.h")
 const JitLib = slurp("nativejit.h")
 const Modules = slurp("nativemodules.h")
@@ -362,6 +363,11 @@ proc operand(d: var Dynamic; t: Tree; id: int32; depth: int;
     return call("getcell",call("env","self.0 " & $v.a))
   result = expr(d,t,id,depth)
 
+proc numberBits(v: Value): string =
+  let bits = if v.kind == kFloat: cast[uint64](v.f) else: cast[uint64](v.i)
+  result = ""
+  for i in 0 ..< 8: result.add char((bits shr (i*8)) and 255'u64)
+
 # Diagnostic information travels with the operation, so a call or yield
 # in a sibling operand cannot change which variable an error identifies.
 proc displayKey(s: string): string =
@@ -503,6 +509,58 @@ proc newFunction(d: var Dynamic; t: Tree; n: SynNode): string {.raises.} =
     let x = if u.fromLocal: localSlot(d,int(u.source)) else: call("env", "self.0 " & $u.source)
     emitLine(d, call("capture", result & " " & $j & " " & x))
 
+proc isConstant(n: SynNode): bool = n.kind in {nNil, nTrue, nFalse, nNumber, nString}
+
+proc packedConstant(t: Tree; n: SynNode): string =
+  ## What `loadPacked` reads.
+  case n.kind
+  of nTrue: result = "t"
+  of nFalse: result = "f"
+  of nNumber:
+    let v = t.literals[int(n.a)]
+    result = (if v.kind == kFloat: "d" else: "i") & numberBits(v)
+  of nString:
+    let s = t.literals[int(n.a)].s.s
+    result = "s" & numberBits(vInt(s.len)) & s
+  else: result = "n"
+
+proc constantItems(t: Tree; field: int32; count: var int): int32 =
+  ## The number of constants in a list from this field on, in whole pieces of 50 or up to the end of the constructor, and
+  ## the field behind them.
+  result = field
+  count = 0
+  var at = field
+  var n = 0
+  while at != 0:
+    let f = node(t,at)
+    if f.kind == nPair or not isConstant(node(t,f.a)): break
+    at = f.next
+    inc n
+    if n mod 50 == 0 or at == 0:
+      count = n
+      result = at
+
+proc storeConstants(d: var Dynamic; t: Tree; table: string; field: int32; first, count: int) =
+  ## A long list of constants is data and one loop, which the C compiler reads much faster than a call for each item.
+  let base = d.constants
+  d.constants += count
+  d.init.add "{static const char data[]=\n"
+  var at = field
+  var line = ""
+  for i in 0 ..< count:
+    let f = node(t,at)
+    line.add packedConstant(t,node(t,f.a))
+    at = f.next
+    if line.len > 4000 or i+1 == count:
+      d.init.add escape(line,true) & "\n"
+      line = ""
+  d.init.add ";loadPacked(" & $base & "," & $count & ",data);}\n"
+  let i = temp(d,"0")
+  emitLine(d,"(while (lt " & i & " " & $count & ") (stmts")
+  emitLine(d,call("putraw",table & " (add (i 64) " & $(2*first+1) & " (mul (i 64) " & i & " 2)) " & call("literal","(add (i 64) " & $base & " " & i & ")")))
+  assign(d,i,"(add (i 64) " & i & " 1)")
+  emitLine(d,"))")
+
 proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.} =
   steps(d)
   if not isMain(d): emitLine(d,call("pollHeap"))
@@ -513,6 +571,14 @@ proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.
   var pending: seq[string] = @[]
   var expanded = false
   while field != 0:
+    if pending.len == 0:
+      var count = 0
+      let after = constantItems(t,field,count)
+      if count >= 8:
+        storeConstants(d,t,result,field,i,count)
+        i += count
+        field = after
+        continue
     let f = node(t, field)
     var spread = false
     d.held += pending.len+1
@@ -649,11 +715,6 @@ proc numericStore(t: Tree; id: int32): bool =
   let value = node(t,n.b)
   result = dst.kind == nIndex and dst.next == 0 and value.next == 0 and
     node(t,dst.a).kind == nLocal and node(t,dst.b).kind == nNumber and value.kind == nNumber
-
-proc numberBits(v: Value): string =
-  let bits = if v.kind == kFloat: cast[uint64](v.f) else: cast[uint64](v.i)
-  result = ""
-  for i in 0 ..< 8: result.add char((bits shr (i*8)) and 255'u64)
 
 proc numericRun(d: var Dynamic; t: Tree; first: int32): int32 =
   result = first
@@ -1181,6 +1242,7 @@ proc dynamicLeng(source,name: string; error: var string; roots: seq[string]; com
     let fallback = if enabled: "compiledInfo(fn)" else: "NULL"
     support.add "static const FunctionInfo *bodyInfo(Body fn){for(size_t i=0;i<sizeof bodies/sizeof bodies[0];i++) if(bodies[i]==fn) return functionInfo+i; return " & fallback & ";}\n"
     support.add "static W makeFn(W i,W n){ W f=closure(bodies[i],n); F(f)->direct=direct[i]; return f; }\n"
+    support.add PackedLib
     support.add "static W badStep(void){failAt(\"'for' step is zero\");}\n"
     if enabled: support.add apiInit(api)
     support.add "static W start(void){ nconstants=" & $d.constants &

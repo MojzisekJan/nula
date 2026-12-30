@@ -39,6 +39,7 @@ static int overflowed;
 static W callKind, callName;
 static W nextIterator, indexIterator, packN;
 static uintptr_t stackBottom;
+static void installStringArithmetic(void);
 static W parseNumber(W x);
 static W needInteger(const char *fn,int i,W n,W *a);
 static _Noreturn void typeFailure(const char *op,W v);
@@ -1032,31 +1033,12 @@ static W le(W a,W b) {
 static W ne(W a,W b) { return BOOL(!truth(eq(a,b))); }
 static W ge(W a,W b) { return le(b,a); }
 static W gt(W a,W b) { return lt(b,a); }
-/* Lua keeps the integer subtype when a string parses as an integer.
- * Do not interpret a leading zero as octal. */
-static W numeric(W x) {
-  if (!IS(x,STR)) return x;
-  W v=parseNumber(x);
-  if (!v) typeFailure("perform arithmetic on",x);
-  return v;
-}
-static void stringArithmetic(W a,W b,const char *method) {
-  W x=parseNumber(a), y=parseNumber(b);
-  if (!x || !y) {
-    char msg[256];
-    snprintf(msg,sizeof msg,"attempt to %s a '%s' with a '%s'",method+2,objectName(a),objectName(b));
-    failAt(msg);
-  }
-  if (tag(x)==INT && tag(y)==INT && !unbox(y)) {
-    if (!strcmp(method,"__idiv")) fail("attempt to divide by zero");
-    if (!strcmp(method,"__mod")) fail("attempt to perform 'n%0'");
-  }
-}
 static W neg(W x) {
-  W fn=numericTag(x) ? NIL : meta(x,"__unm");
-  if (fn) return callMeta(fn,x,x,"__unm");
-  if (IS(x,STR)) stringArithmetic(x,x,"__unm");
-  x=numeric(x);
+  if (!numericTag(x)) {
+    W fn=meta(x,"__unm");
+    if (fn) return callMeta(fn,x,x,"__unm");
+    typeFailure("perform arithmetic on",x);
+  }
   return tag(x)==INT ? integer(-unbox(x)) : real(-number(x));
 }
 static W lnot(W x) { return BOOL(!truth(x)); }
@@ -1099,14 +1081,13 @@ static W length(W x) {
   if (!IS(x,TABLE)) typeFailure("get length of",x);
   return integer(rawLength(T(x)));
 }
+static void checkOperands(W a,W b,W origins,int bits);
 #define ARITH(name,op,method) FAST W name(W a,W b) { \
   if (a & b & 1) return integer((a>>1) op (b>>1)); \
   if (!numericTag(a) || !numericTag(b)) { \
     W fn=binaryMeta(a,b,method); \
     if (fn) return callMeta(fn,a,b,method); \
-    if (IS(a,STR) || IS(b,STR)) { \
-      stringArithmetic(a,b,method); a=numeric(a); b=numeric(b); \
-    } \
+    checkOperands(a,b,NIL,0); \
   } \
   if (tag(a)==INT && tag(b)==INT) return integer(unbox(a) op unbox(b)); \
   return real(number(a) op number(b)); }
@@ -1114,9 +1095,11 @@ ARITH(add,+,"__add")
 ARITH(sub,-,"__sub")
 ARITH(mul,*,"__mul")
 static W divide(W a,W b) {
-  W fn=numericTag(a) && numericTag(b) ? NIL : binaryMeta(a,b,"__div");
-  if (fn) return callMeta(fn,a,b,"__div");
-  if (IS(a,STR) || IS(b,STR)) stringArithmetic(a,b,"__div");
+  if (!numericTag(a) || !numericTag(b)) {
+    W fn=binaryMeta(a,b,"__div");
+    if (fn) return callMeta(fn,a,b,"__div");
+    checkOperands(a,b,NIL,0);
+  }
   return real(number(a)/number(b));
 }
 static W floordiv(W a,W b,int mod) {
@@ -1158,7 +1141,6 @@ static W lengthNamed(W x,W origins) {
 }
 static W exactInteger(W x);
 static void checkOperands(W a,W b,W origins,int bits) {
-  if (!bits && (IS(a,STR) || IS(b,STR))) return;
   const char *op=bits ? "perform bitwise operation on" : "perform arithmetic on";
   if (!numericTag(a)) operandError(op,a,origins,0);
   if (!numericTag(b)) operandError(op,b,origins,1);
@@ -1592,6 +1574,7 @@ static void installBase(W tablib) {
   indexIterator=closure(d_inext,0);
   stringMeta=table();
   putraw(stringMeta,text("__index"),methods);
+  installStringArithmetic();
   fileMeta=table();
   putraw(fileMeta,text("__index"),filemethods);
   putraw(fileMeta,text("__name"),text("FILE*"));

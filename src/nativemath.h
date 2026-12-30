@@ -105,18 +105,20 @@ BUILTIN(tonumber) {
 
 /* Arithmetic operators perform string coercion, bitwise operators do not. */
 static W power(W a,W b) {
-  W fn=numericTag(a) && numericTag(b) ? NIL : binaryMeta(a,b,"__pow");
-  if (fn) return callMeta(fn,a,b,"__pow");
-  if (IS(a,STR) || IS(b,STR)) stringArithmetic(a,b,"__pow");
+  if (!numericTag(a) || !numericTag(b)) {
+    W fn=binaryMeta(a,b,"__pow");
+    if (fn) return callMeta(fn,a,b,"__pow");
+    checkOperands(a,b,NIL,0);
+  }
   double base=number(a), exponent=number(b);
   return real(exponent==2.0 ? base*base : pow(base,exponent));
 }
 static W dynamicDivision(W a,W b,int mod) {
-  W fn=numericTag(a) && numericTag(b) ? NIL : binaryMeta(a,b,mod ? "__mod" : "__idiv");
-  if (fn) return callMeta(fn,a,b,mod ? "__mod" : "__idiv");
-  if (IS(a,STR) || IS(b,STR)) stringArithmetic(a,b,mod ? "__mod" : "__idiv");
-  a=numeric(a);
-  b=numeric(b);
+  if (!numericTag(a) || !numericTag(b)) {
+    W fn=binaryMeta(a,b,mod ? "__mod" : "__idiv");
+    if (fn) return callMeta(fn,a,b,mod ? "__mod" : "__idiv");
+    checkOperands(a,b,NIL,0);
+  }
   if (tag(a)==INT && tag(b)==INT) return floordiv(a,b,mod);
   double x=number(a), y=number(b);
   if (!mod) return real(floor(x/y));
@@ -437,4 +439,46 @@ static W forNext(W state) {
     it->a=(delta>0 ? next<=last : next>=last) ? real(next) : NIL;
   }
   return value;
+}
+/* Strings with numbers calculate through the metamethods of strings. */
+static int stringOperands(W n,W *a,W *x,W *y,const char *event) {
+  *x=numericTag(A(0)) ? a[0] : IS(A(0),STR) ? parseNumber(a[0]) : NIL;
+  *y=numericTag(A(1)) ? a[1] : IS(A(1),STR) ? parseNumber(a[1]) : NIL;
+  if (*x && *y) return 1;
+  /* The metamethod of the second operand has not been tried. */
+  W fn=IS(A(1),STR) ? NIL : meta(A(1),event);
+  if (!fn) {
+    char msg[256];
+    snprintf(msg,sizeof msg,"attempt to %s a '%s' with a '%s'",event+2,typenameof(A(0)),typenameof(A(1)));
+    failAt(msg);
+  }
+  *x=callMeta(fn,A(0),A(1),event);
+  return 0;
+}
+#define STRING_OPERATOR(name,op,event) BUILTIN(string_##name) { \
+  W x, y; \
+  return one(stringOperands(n,a,&x,&y,event) ? op(x,y) : x); }
+STRING_OPERATOR(add,add,"__add")
+STRING_OPERATOR(sub,sub,"__sub")
+STRING_OPERATOR(mul,mul,"__mul")
+STRING_OPERATOR(div,divide,"__div")
+STRING_OPERATOR(pow,power,"__pow")
+static W stringDivision(W n,W *a,int mod) {
+  W x, y;
+  if (!stringOperands(n,a,&x,&y,mod ? "__mod" : "__idiv")) return one(x);
+  if (tag(x)==INT && tag(y)==INT && !unbox(y))
+    fail(mod ? "attempt to perform 'n%0'" : "attempt to divide by zero");
+  return one(dynamicDivision(x,y,mod));
+}
+BUILTIN(string_mod) { return stringDivision(n,a,1); }
+BUILTIN(string_idiv) { return stringDivision(n,a,0); }
+BUILTIN(string_unm) {
+  W x, y;
+  return one(stringOperands(n,a,&x,&y,"__unm") ? neg(x) : x);
+}
+static void member(W table,const char *name,Body fn);
+static void installStringArithmetic(void) {
+#define METHOD(name) member(stringMeta,"__" #name,d_string_##name)
+  METHOD(add); METHOD(sub); METHOD(mul); METHOD(div); METHOD(pow); METHOD(mod); METHOD(idiv); METHOD(unm);
+#undef METHOD
 }

@@ -310,6 +310,7 @@ static const char *typenameof(W x) {
     default: return "boolean";
   }
 }
+static const char *objectName(W x);
 static _Noreturn void badarg(const char *fn,int index,const char *why) {
   char message[512];
   if (sourceLine && callKind) {
@@ -324,7 +325,7 @@ static _Noreturn void badarg(const char *fn,int index,const char *why) {
 }
 static _Noreturn void expected(const char *fn,int index,const char *type,W n,W *a) {
   char why[256];
-  snprintf(why,sizeof why,"%s expected, got %s",type,index>n ? "no value" : typenameof(a[index-1]));
+  snprintf(why,sizeof why,"%s expected, got %s",type,index>n ? "no value" : objectName(a[index-1]));
   badarg(fn,index,why);
 }
 static const char *objectName(W x) {

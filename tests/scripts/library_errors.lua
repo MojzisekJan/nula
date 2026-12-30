@@ -225,3 +225,7 @@ do
   package.searchers = all
 end
 print(pcall(package.searchpath)) print(pcall(package.searchpath, {}, "x")) print(pcall(package.searchpath, {}, {}, {}, {})) print(pcall(package.searchpath, "a", "b", {}))
+do
+  local named = setmetatable({}, {__name = "My Type"})
+  print(pcall(math.sin, io.stdout)) print(pcall(math.sin, named)) print(pcall(string.rep, named, 2)) print(pcall(table.concat, io.stdout)) print(pcall(ipairs)) print(pcall(string.rep, "x", named)) print(pcall(io.lines, named)) print(pcall(string.char, named))
+end

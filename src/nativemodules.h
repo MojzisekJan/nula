@@ -82,6 +82,7 @@ static _Noreturn void failAt(const char *msg) { raiseval(located(text(msg))); }
 static W scopeDepth(void) { return closeDepth; }
 static W deferClose(W value,W name) {
   if (truth(value) && !IS(value,FILEOBJ) && !meta(value,"__close")) {
+    if (sourceLine<0) name=text("(temporary)");   /* a stripped function */
     W message=cat(text("variable '"),cat(name,text("' got a non-closable value")));
     raiseval(located(message));
   }

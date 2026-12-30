@@ -93,6 +93,22 @@ static W deferClose(W value,W name) {
   closeDepth++;
   return NIL;
 }
+static W popCloser(void) {
+  W value=env(closeStack,0);
+  closeStack=env(closeStack,1);
+  closeDepth--;
+  return value;
+}
+static void closeValue(W value,W error) {
+  if (IS(value,FILEOBJ)) {
+    if (B(value)->file) d_close(0,1,&value);
+  } else if (truth(value)) {
+    W close=meta(value,"__close");
+    if (!close) failAt("attempt to call a nil value (metamethod 'close')");
+    if (nativeDepth+nonYieldable>=NATIVE_LIMIT) fail("C stack overflow");
+    callMeta(close,value,error,"__close");
+  }
+}
 static W closeOne(W value,W error,W handler) {
   int locked=nonYieldable, nesting=nativeDepth, overflow=overflowed;
   unsigned base=registerBase;
@@ -106,30 +122,19 @@ static W closeOne(W value,W error,W handler) {
     overflowed=overflow;
     return handler ? errorHandler(handler,thrown) : thrown;
   }
-  if (IS(value,FILEOBJ)) {
-    if (B(value)->file) d_close(0,1,&value);
-  } else if (truth(value)) {
-    W close=meta(value,"__close");
-    if (!close) failAt("attempt to call a nil value (metamethod 'close')");
-    if (nativeDepth+nonYieldable>=NATIVE_LIMIT) fail("C stack overflow");
-    callMeta(close,value,error,"__close");
-  }
+  closeValue(value,error);
   trap=frame.outer;
   return error;
 }
 static W runClosersHandled(W depth,W error,W handler) {
-  while (closeDepth>depth) {
-    W value=env(closeStack,0);
-    closeStack=env(closeStack,1);
-    closeDepth--;
-    error=closeOne(value,error,handler);
-  }
+  while (closeDepth>depth) error=closeOne(popCloser(),error,handler);
   return error;
 }
 static W runClosers(W depth,W error) { return runClosersHandled(depth,error,NIL); }
 static W leaveScope(W depth) {
-  W err=runClosers(depth,NIL);
-  if (err) raiseval(err);
+  /* An error leaves from here, so a traceback shows the metamethod. Who
+   * catches it closes the variables that remain. */
+  while (closeDepth>depth) closeValue(popCloser(),NIL);
   return NIL;
 }
 static W returnClosed(W depth) {

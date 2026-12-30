@@ -663,7 +663,9 @@ proc startDofile(L: State; fn, nargs, nres: int; link: Link): bool {.raises.} =
     callHook(L, heCall, -1, fn + 1, nargs)
   var error = ""
   let f = loadFile(L, name, not hasName, vTable(L.g.globals), error)
-  if f.kind == kNil: failPlain(L, error)
+  if f.kind == kNil:
+    L.top = fn + 2
+    raiseValue(L, loadMessage(L, error))
   L.stack[fn + 1] = f
   result = startCall(L, fn + 1, 0, -1, lkPlain)
 
@@ -1779,8 +1781,9 @@ proc handle(L: State; at: int) =
   if f.kind == fkLua: fn = max(fn, int(f.base) + L.stack[int(f.fn)].cl.p.maxStack)
   let outer = L.handling
   L.handling = L.nf
+  L.handled = false
   var tries = 0
-  while not handleOnce(L, at, fn):
+  while not handleOnce(L, at, fn) and not L.handled:
     inc tries
     if tries == MaxDepth or L.handlerOverflow:
       L.handlerOverflow = false

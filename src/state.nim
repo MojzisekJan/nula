@@ -94,9 +94,12 @@ proc typeNameOf*(L: State; v: Value): string =
 
 # ---- errors and the stack ----
 
+const NoMemory* = "not enough memory"
+
 proc raiseValue*(L: State; v: Value) {.raises, noreturn.} =
+  ## The original knows the error of the allocator by its text, whoever raises it, and calls no message handler for it.
+  L.handled = v.kind == kStr and v.s.s == NoMemory
   L.err = v
-  L.handled = false
   raise Failure
 
 const InsSize = sizeof(Ins)
@@ -144,7 +147,7 @@ proc checkMemory*(L: State; size: int) {.raises.} =
   ## Everything large asks for itself, everything small in `collectStep`.
   if not hasMemory(size):
     collectCycles(L.g)
-    if not hasMemory(size): failPlain(L, "not enough memory")
+    if not hasMemory(size): failPlain(L, NoMemory)
 
 proc checkGrowth*(L: State; len: int; next: var int) {.raises.} =
   ## For a string that grows. `next` is 0 at the beginning.

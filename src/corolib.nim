@@ -63,10 +63,12 @@ proc wrapped(L: State; base, n: int): int {.nimcall, raises.} =
   result = continueThread(L, co, base, n)
   if result >= 0: return
   var error = L.stack[L.top - 1]
+  var isMemory = false
   if co.failed:
     discard closeThread(L, co)
     error = co.err
-  if error.kind == kStr: failNative(L, error.s.s)
+    isMemory = co.handled
+  if error.kind == kStr and not isMemory: failNative(L, error.s.s)
   raiseValue(L, error)
 
 proc coWrap(L: State; base, n: int): int {.nimcall, raises.} =

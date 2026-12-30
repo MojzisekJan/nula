@@ -8,6 +8,18 @@ local function run(title, code, limit)
   io.write((out:gsub(program:gsub("%p", "%%%0"), "PROGRAM"):gsub(name:gsub("%p", "%%%0"), "SCRIPT")))
 end
 
+-- no message handler is called
+run("handler", [[
+local function handled(m) return "handled " .. m end
+local s = ("x"):rep(1 << 26)
+print(xpcall(function() return s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s end, handled))
+print(xpcall(string.rep, handled, s, 16))
+print(xpcall(table.concat, handled, {s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s}))
+print(xpcall(function() return s .. nil end, handled))
+print(pcall(coroutine.wrap(function() return s:rep(16) end)))
+return s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s
+]], 800000)
+
 -- memory that is free again can be used
 run("after an error", [[
 local s = ("x"):rep(1 << 20)
@@ -27,3 +39,11 @@ print(#t, t[1], t[n], t[n + 1])
 ]], 1000000)
 os.remove(name)
 
+-- the text makes the error, whoever raises it
+local function handled(m) return "handled " .. tostring(m) end
+print(xpcall(error, handled, "not enough memory", 0))
+print(xpcall(error, handled, "not enough memory!", 0))
+print(xpcall(function() error("not enough memory") end, handled))
+print(pcall(coroutine.wrap(function() error("not enough memory", 0) end)))
+print((xpcall(error, function() error("not enough memory", 0) end, "x")))
+print(xpcall(function() pcall(error, "not enough memory", 0) error("next", 0) end, handled))

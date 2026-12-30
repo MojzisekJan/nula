@@ -221,16 +221,14 @@ tests/native-official.sh /path/to/lua-5.4.9-tests /path/to/lua5.4 bin/lua > offi
 All 31 files linked in a separate isolated check with the same flags
 during development. Four skip their main checks under these settings
 (`api`, `big`, `code`, `main`) and two are helpers (`tracegc`, `bwcoercion`).
-Of the remaining 25, 18 passed their assertions. Of those, 15 also
+Of the remaining 25, 19 passed their assertions. Of those, 16 also
 matched stdout. The others print timings, random values or recursion
 counts (`sort`, `math`, `cstack`). This check is separate from the
 interpreter's official suite.
 
-- `coroutine` failed a weak-reference check. An old value on a native
-  stack can keep an object.
 - `db` failed a traceback check. `errors` and `files` failed checks for
   specific diagnostics.
-- `constructs`, `locals` and `gc` exceeded the 45-second limit used for
+- `constructs`, `locals` and `gc` exceeded the 60-second limit used for
   these cases. The first two generate and execute many distinct chunks.
   These timeouts leave their remaining assertions unverified.
 

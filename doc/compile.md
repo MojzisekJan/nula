@@ -223,16 +223,17 @@ tests/native-official.sh /path/to/lua-5.4.9-tests /path/to/lua5.4 bin/lua > offi
 All 31 files linked in a separate isolated check with the same flags
 during development. Four skip their main checks under these settings
 (`api`, `big`, `code`, `main`) and two are helpers (`tracegc`, `bwcoercion`).
-Of the remaining 25, 19 passed their assertions. Of those, 16 also
+Of the remaining 25, 21 passed their assertions. Of those, 17 also
 matched stdout. The others print timings, random values or recursion
-counts (`sort`, `math`, `cstack`). This check is separate from the
+counts (`sort`, `math`, `cstack`, `files`). This check is separate from the
 interpreter's official suite.
 
-- `db` failed a traceback check. `errors` and `files` failed checks for
-  specific diagnostics.
-- `constructs`, `locals` and `gc` exceeded the 60-second limit used for
-  these cases. The first two generate and execute many distinct chunks.
-  These timeouts leave their remaining assertions unverified.
+- `db` failed a check of the lines that a hook sees. `errors` failed a
+  check of a message about a tail call.
+- `constructs` and `gc` exceeded the 60-second limit used for these
+  cases. `constructs` and `locals` generate and execute many distinct
+  chunks, `locals` passes with a limit of 500 seconds. The timeouts leave
+  the remaining assertions unverified.
 
 A separate smoke test compiled 82 single-file library entry points from
 a local Lua corpus with `--fast-build --dynamic-load`. Each ran in an

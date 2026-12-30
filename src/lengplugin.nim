@@ -33,8 +33,8 @@ proc pluginLeng*(source,name: string; error: var string): string =
   error = ""
   result = ""
   try:
-    let t = parse(source,name,error)
     let lines = functionLines(source,name,error)
+    let t = parse(source,name,error)
     var api = NativeApi(fields: "",init: "",wrappers: "")
     let declarations = imports(api)
     var support = "#define NULA_PLUGIN 1\n#define NULA_DYNAMIC_LOAD 1\n#include <stddef.h>\ntypedef NI64 W;\ntypedef W (*Body)(W,W,W*);\n" &

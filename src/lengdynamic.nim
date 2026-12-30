@@ -518,10 +518,10 @@ proc packedConstant(t: Tree; n: SynNode): string =
   of nFalse: result = "f"
   of nNumber:
     let v = t.literals[int(n.a)]
-    result = (if v.kind == kFloat: "d" else: "i") & numberBits(v)
+    result = if v.kind == kFloat: "d" & numberBits(v) else: "i" & $v.i & ";"
   of nString:
     let s = t.literals[int(n.a)].s.s
-    result = "s" & numberBits(vInt(s.len)) & s
+    result = "s" & $s.len & ";" & s
   else: result = "n"
 
 proc constantItems(t: Tree; field: int32; count: var int): int32 =
@@ -1202,8 +1202,9 @@ proc dynamicLeng(source,name: string; error: var string; roots: seq[string]; com
       let fn = "chunk" & $d.offset
       var why = ""
       try:
-        let t = parse(u.source, (if u.kind == unitText: u.path else: "@" & u.path), why)
-        let lines = functionLines(u.source, (if u.kind == unitText: u.path else: "@" & u.path), why)
+        let chunk = if u.kind == unitText: u.path else: "@" & u.path
+        let lines = functionLines(u.source, chunk, why)
+        let t = parse(u.source, chunk, why)
         discover(t,units,dirs)
         let environment = mentionsEnv(u.source) or usesName(t,"_G")
         d.mutableEnv = enabled or d.unit > 0 or environment or mutableGlobals(t)

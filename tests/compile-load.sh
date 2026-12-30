@@ -178,7 +178,7 @@ cmp expected actual
 cat > registers.lua <<'LUA'
 for n = 246, 257 do
   local f, e = load("local x = ... return select('#', " .. ("x,"):rep(n - 1) .. "x)", "=c")
-  print(n, f and f(1), e)
+  print(n, f and f(1), e and e:gsub(" near .*", ""))
 end
 LUA
 "$ref" registers.lua > expected

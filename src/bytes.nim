@@ -58,6 +58,9 @@ proc hasMemory*(size: int): bool =
   ## The allocator of Nimony ends the program if the system has no memory left, so what is large asks before.
   if size < 1 shl 20: return true
   if size > 1 shl 46: return false
-  let p = cMalloc(csize_t(size + Reserve))
+  var p = cMalloc(csize_t(size + Reserve))
+  if p == nil and getTotalMem() - getOccupiedMem() >= Reserve:
+    # The allocator keeps what was freed. Most of the reserve is there, but nobody knows if in one piece.
+    p = cMalloc(csize_t(size + Reserve div 4))
   result = p != nil
   cFree p

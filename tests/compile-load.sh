@@ -105,5 +105,109 @@ cmp expected.err actual.err
 # invalid syntax, outer and nested functions, and three versions of a file.
 # The coroutine body is one additional module.
 test "$(wc -l < "$LOG")" = 8
+# Names of chunks, messages of files, lines with code and what searchers return
+cat > messages.lua <<'LUA'
+print(load("x =","ab\0cd")) print(load("x =","=ab\0cd")) print(load("x =\0", nil)) print(load("\0x")) print(debug.getinfo(load("", "@ab\0cd"), "S").source)
+print(pcall(load(string.dump(function() local a, b <close> = 1, 2 end, true))))
+print(pcall(load(string.dump(function() for a in next, {1}, nil, 2 do end end, true))))
+local name = os.tmpname()
+local f = io.open(name, "w") f:write("1 2\nx\n") f:close()
+print(pcall(io.lines(name, "x"))) print(pcall(io.lines(name, "n", "l", "?"))) print(pcall(io.lines(name, "l", {}))) print(pcall(io.lines(name, -1)))
+f = io.open(name) print(pcall(f.read, f, "x")) print(pcall(f.read, f, "l", "?")) print(pcall(f.read, f, {})) print(pcall(f.read, f, -1)) print(pcall(f.read, f, 1 << 40)) print(pcall(function() f:read("q") end)) print(pcall(function() f:read("l", "q") end)) print(pcall(function() io.read("q") end)) print(pcall(io.read, {})) print(pcall(f.read)) print(pcall(f.write)) print(pcall(f.read, 1)) print(pcall(f.write, f, {})) print(pcall(io.write, 1, {}))
+print(pcall(function() for l in io.lines(name, "z") do end end)) print(pcall(f.seek, f, "x")) print(pcall(f.setvbuf, f, "x")) print(pcall(f.lines, f, {})) print(pcall(function() f:lines("y")() end))
+f:close() print(pcall(f.read, f)) print(pcall(io.open, name, "rw")) print(pcall(io.open, name, "r\0")) print(pcall(io.open, name, "r\0x")) print(pcall(io.open, name, "")) print(pcall(io.open, name, "r+b")) print(pcall(io.open, name, "rbb"))
+print(pcall(io.popen, "true", "x")) print(pcall(io.popen, "true", "r\0"))
+os.remove(name)
+for _, s in ipairs {"x = 1\nand\nnil\n+1", "x = nil\nor\nf\n(\n)", "local x <const> = 1\nand 2\ny = x", "return 1 and\nf(1,\n2)", "return nil\nor ...",
+ "local a = 1\nlocal b\n= a +\n2\nif a\nthen b = 2\nelse\nb = 3 end\nfor i = 1,\n3 do\nprint(i)\nend\nrepeat\nlocal z = 1\nuntil\nz\nwhile a do\nbreak end\nlocal function f(x)\nreturn x\nend\nfunction g()\nend\nreturn {1,\n2,\nx = 3,\nf(1)}"} do
+  local lines = {} for l in pairs(debug.getinfo(load(s, "=c"), "L").activelines) do lines[#lines + 1] = l end
+  table.sort(lines) print(s:gsub("\n", " "), table.concat(lines, " "))
+end
+local function f(a)
+  local b = a
+    + 1
+  do
+    local c <close> = nil
+  end
+  goto e
+  ::e::
+  return {
+    b,
+    function() return 1 end
+  }
+end
+local function show(f) local lines = {} for l in pairs(debug.getinfo(f, "L").activelines) do lines[#lines + 1] = l end table.sort(lines) print(table.concat(lines, " ")) end
+show(f) show(f(1)[2]) show(show)
+package.searchers = {function() return 5 end, function() return 1.5 end, function() return "\n\ttext" end, function() return true end, function() end}
+print(pcall(require, "no such module"))
+LUA
+"$ref" messages.lua | sed -E 's/0x[0-9a-f]+/address/g' > expected
+"$compiler" compile --dynamic-load --fast-build messages.lua
+./messages | sed -E 's/0x[0-9a-f]+/address/g' > actual
+cmp expected actual
+# Lists of constants, and chains without a limit of their length
+cat > lists.lua <<'LUA'
+local function f() return 7, 8 end
+local a = {1, 2, 3, 4, 5, 6, 7, 8, 9}
+local b = {1, 2.5, -0.0, "a", "b\0c", nil, true, false, 1e300, math.mininteger, -9223372036854775807, 0x7fffffffffffffff, "", f()}
+local c = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", [3] = "x", [12] = "y", [13] = "z", "13"}
+local d = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,[1]="k",[50]="l",[51]="m",x=1,55,56,57,58,59,60,f()}
+local e = {f(), 1, 2, 3, 4, 5, 6, 7, 8, 9, nil, nil, nil}
+local g = {nil, nil, nil, nil, nil, nil, nil, nil, nil}
+for _, t in ipairs {a, b, c, d, e, g} do
+  local n = 0 for _ in pairs(t) do n = n + 1 end
+  io.write(#t, " ", n, ":") for i = 1, 65 do io.write(" ", math.type(t[i]) or type(t[i]), "=", string.format("%q", t[i] == nil and "-" or t[i])) end print(t.x)
+end
+print(load("return {1,2,3,4,5,6,7,8,9,'x',2.5,1/0}")()[11], 1 / b[3])
+local links = {[".a"] = 3000, ["()"] = 3000, [":m()"] = 3000, ["'s'"] = 3000, [" == a"] = 3000, [" and a"] = 3000}
+local value = setmetatable({}, {__call = function(t) return t end})
+value.a, value.m = value, function(self) return self end
+for link, count in pairs(links) do
+  local result = assert(load("local a = ... return a" .. link:rep(count)))(value)
+  assert(result == value or result == false)
+end
+local count = 65536 * 50 + 60
+local huge = assert(load("return {" .. ("1,"):rep(count - 60) .. ("2,"):rep(60) .. "select(2, 3, 4, 5)}"))()
+print(#huge, huge[1], huge[65536 * 50], huge[65536 * 50 + 1], huge[count], huge[count + 1], huge[count + 2])
+LUA
+"$ref" lists.lua > expected
+"$compiler" compile --dynamic-load --fast-build lists.lua
+(ulimit -v 4000000; ./lists) > actual
+cmp expected actual
+# Too many registers are an error as in the interpreter, also in a program
+cat > registers.lua <<'LUA'
+for n = 246, 257 do
+  local f, e = load("local x = ... return select('#', " .. ("x,"):rep(n - 1) .. "x)", "=c")
+  print(n, f and f(1), e)
+end
+LUA
+"$ref" registers.lua > expected
+"$compiler" compile --dynamic-load --fast-build registers.lua
+./registers > actual
+cmp expected actual
+printf 'local x = 1 print(select("#"' > registers.lua
+for i in $(seq 260); do printf ', x' >> registers.lua; done
+echo '))' >> registers.lua
+if "$compiler" compile registers.lua -o refused 2> log; then exit 1; fi
+grep -q 'function or expression needs too many registers' log
+# An error when the memory is gone can be caught
+cat > memory.lua <<'LUA'
+local piece = ("x"):rep(1 << 20)
+local function eat() local t = {} for i = 1, 1e7 do t[i] = piece .. i end end
+print(pcall(eat)) collectgarbage()
+print(xpcall(eat, function(m) return "handled " .. m end)) collectgarbage()
+do
+  local names = {}
+  print(pcall(function() for i = 1, 1e9 do names["k" .. i] = i end end))
+  print(names.k1, names.k1000)
+end
+collectgarbage()
+print(#(piece .. piece))
+eat()
+LUA
+"$compiler" compile --dynamic-load --fast-build memory.lua
+if (ulimit -v 1500000; ./memory) > actual 2> log; then exit 1; fi
+printf 'false\tnot enough memory\nfalse\tnot enough memory\nfalse\tnot enough memory\n1\t1000\n2097152\n' | cmp - actual
+grep -qx '.*memory: not enough memory' log
 if nm driver | grep -Eq 'nulaRun|nulaDispatch|NimMain|luaL?_'; then exit 1; fi
 echo 'dynamic load tests passed'

@@ -538,7 +538,7 @@ proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.
     field = f.next
   if i > 1 and not expanded: emitLine(d,call("constructed",result & " " & $(i-1)))
 
-proc indexValue(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.} =
+proc indexValue(d: var Dynamic; t: Tree; n: SynNode; depth: int; first: string): string {.raises.} =
   let base = node(t,n.a)
   let key = node(t,n.b)
   steps(d)
@@ -546,19 +546,19 @@ proc indexValue(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raise
     let name = t.literals[int(key.a)].s.s
     result = constant(d,"lookup(library," & escape(name,true) & ")")
   else:
-    let a = operand(d,t,n.a,depth+1)
+    let a = if first.len > 0: first else: operand(d,t,n.a,depth+1)
     let k = expr(d,t,n.b,depth+1)
     emitLine(d,call("here",$d.unit & " " & $n.line))
     let name = indexOrigin(d,t,n.a)
     result = temp(d,call("getNamed",a & " " & k & " " & name))
 
-proc called(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int): string {.raises.} =
+proc called(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int; first: string): string {.raises.} =
   let candidate = node(t,n.b)
   if candidate.kind == nFunction and candidate.next == 0 and
       (coroutineOp(t,d.fn,n,"wrap") or coroutineOp(t,d.fn,n,"create")):
     let child = int(candidate.a)
     d.direct[child] = not d.tracing and resumable(t,child,t.functions[child].body,false,0)
-  var fn = expr(d, t, n.a, depth+1)
+  var fn = if first.len > 0: first else: expr(d, t, n.a, depth+1)
   if n.kind == nMethod: steps(d)
   else: copyStep(d,node(t,n.a))
   var receiver = ""
@@ -575,6 +575,18 @@ proc called(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int): string 
   steps(d)
   let invocation = namedCall(d,t,n,fn & " " & actuals(a),d.tail == id)
   result = temp(d,invocation)
+
+proc isSuffixed(n: SynNode): bool = n.kind in {nIndex, nCall, nMethod}
+
+proc suffixed(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
+  ## a.b(c):d() ... The length of such a chain has no limit either.
+  var links = @[id]
+  while isSuffixed(node(t,node(t,links[links.len-1]).a)): links.add node(t,links[links.len-1]).a
+  result = ""
+  while links.len > 0:
+    let link = links.pop()
+    let n = node(t,link)
+    result = if n.kind == nIndex: indexValue(d,t,n,depth,result) else: called(d,t,n,link,depth,result)
 
 proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   let n = node(t, id)
@@ -600,8 +612,7 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   of nAnd, nOr, nUnary, nBinary: result = operator(d,t,n,id,depth)
   of nFunction: result = newFunction(d,t,n)
   of nTable: result = newTable(d,t,n,depth)
-  of nIndex: result = indexValue(d,t,n,depth)
-  of nCall, nMethod: result = called(d,t,n,id,depth)
+  of nIndex, nCall, nMethod: result = suffixed(d,t,id,depth)
   of nVararg:
     steps(d)
     result = temp(d, call("rest", $t.functions[d.fn].numParams & " argc.0 argv.0"))

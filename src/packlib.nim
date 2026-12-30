@@ -29,10 +29,11 @@ proc searchPath(name, path, separator, by: string; found: var string): bool =
   result = false
 
 proc luaSearchPath(L: State; base, n: int): int {.nimcall, raises.} =
-  let name = checkString(L, base, n, 1)
-  let path = checkString(L, base, n, 2)
-  let separator = optionalString(L, base, n, 3, ".")
+  # The original checks the last argument first.
   let by = optionalString(L, base, n, 4, "/")
+  let separator = optionalString(L, base, n, 3, ".")
+  let path = checkString(L, base, n, 2)
+  let name = checkString(L, base, n, 1)
   var found = ""
   let ok = searchPath(name, path, separator, by, found)
   if not ok: push(L, vNil())

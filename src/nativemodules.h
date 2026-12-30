@@ -187,10 +187,11 @@ static W substitute(W source,W separator,W replacement) {
   return built(&b);
 }
 BUILTIN(searchpath) {
-  W name=needText("package.searchpath",1,n,a);
+  /* Lua checks the last argument first. */
+  W replacement=A(3)?needText("package.searchpath",4,n,a):text("/");
+  W sep=A(2)?needText("package.searchpath",3,n,a):text(".");
   W path=needText("package.searchpath",2,n,a);
-  W sep=A(2)?strval(a[2]):text(".");
-  W replacement=A(3)?strval(a[3]):text("/");
+  W name=needText("package.searchpath",1,n,a);
   W relative=substitute(name,sep,replacement);
   W candidates=substitute(path,text("?"),relative);
   const char *at=cstr(candidates);

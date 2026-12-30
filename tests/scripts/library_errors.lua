@@ -224,3 +224,4 @@ do
   print(pcall(require, "no such module"))
   package.searchers = all
 end
+print(pcall(package.searchpath)) print(pcall(package.searchpath, {}, "x")) print(pcall(package.searchpath, {}, {}, {}, {})) print(pcall(package.searchpath, "a", "b", {}))

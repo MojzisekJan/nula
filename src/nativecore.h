@@ -140,7 +140,6 @@ static void *checked(void *p) {
 /* The message exists before the memory is gone. Its handler could need
  * more memory, so neither a handler nor a traceback runs for it. */
 static W memoryMessage;
-static int startsFinalizer;        /* the next protected call is for __gc */
 static int isMemoryMessage(W x) {
   /* Lua knows this error by its text, whoever raises it. */
   return IS(x,STR) && S(x)->len==S(memoryMessage)->len && !memcmp(S(x)->data,S(memoryMessage)->data,S(x)->len);

@@ -1,6 +1,7 @@
 /* In the outer chunk a collection starts between statements. Expressions
  * have finished there, so its locals are the only roots on the stack.
  * Everywhere else each word of the native stacks may refer to an object. */
+static TraceFrame *finalizerCaller;
 static int gcStopped, gcPending, inFinalizer, generational;
 static W pausePercent=200, stepPercent=100;
 static Obj **gray;
@@ -251,6 +252,7 @@ static void finalize(int all) {
   W line=sourceLine;
   const char *path=sourcePath;
   inFinalizer=1;
+  finalizerCaller=traceTop;
   nonYieldable++;
   for (size_t i=0;i<count;i++) {
     W x=pending[i], fn=meta(x,"__gc");

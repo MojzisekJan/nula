@@ -27,6 +27,7 @@ BUILTIN(dbg_registry) {
     putraw(registry,text("_CLIBS"),table());
     putraw(registry,text("FILE*"),fileMeta);
   }
+  if (threadHooks) putraw(registry,text("_HOOKKEY"),threadHooks);
   putraw(registry,text("_IO_input"),defaultIn);
   putraw(registry,text("_IO_output"),defaultOut);
   return one(registry);
@@ -92,8 +93,7 @@ BUILTIN(dbg_getupvalue) {
   const char *name=upvalueName(F(fn)->fn,i);
   if (name) return two(text(name),getcell(value));
   /* A match iterator keeps an internal state object, never a public value. */
-  if (IS(value,ITER)) return none();
-  return two(text(""),value);
+  return two(text(""),IS(value,ITER) ? NIL : value);
 }
 BUILTIN(dbg_setupvalue) {
   if (n<3) badarg("debug.setupvalue",3,"value expected");
@@ -193,7 +193,8 @@ static void runHook(W callback,const char *event,W line,HookEvent *frame) {
   int failed;
   if (setjmp(guard.jump)) failed=1;
   else {
-    call2(callback,text(event),line);
+    if (nativeDepth+nonYieldable>=NATIVE_LIMIT) fail("C stack overflow");
+    invokeNamed(callback,2,(W[]){text(event),line},0,9,text("?"));
     failed=0;
   }
   trap=guard.outer;
@@ -263,9 +264,14 @@ static TraceFrame *debugFrame(W thread,W level) {
   while (f && level-->0) f=f->previous;
   return f;
 }
+static void nameFinalizer(TraceFrame *f) {
+  if (!inFinalizer || f->kind || f->previous!=finalizerCaller) return;
+  f->kind=7;
+  f->name=text("__gc");
+}
 static const char *debugNameKind(W kind) {
-  static const char *names[]={"","method","local","upvalue","field","global","for iterator","metamethod"};
-  return kind>0 && kind<=7 ? names[kind] : "";
+  static const char *names[]={"","method","local","upvalue","field","global","for iterator","metamethod","constant","hook"};
+  return kind>0 && kind<=9 ? names[kind] : "";
 }
 BUILTIN(dbg_getinfo) {
   int skip;
@@ -315,6 +321,7 @@ BUILTIN(dbg_getinfo) {
   if (strchr(what,'u')) putraw(info,text("nups"),integer(F(fn)->n));
   if (strchr(what,'f')) putraw(info,text("func"),fn);
   if (strchr(what,'l')) putraw(info,text("currentline"),integer(line));
+  if (frame) nameFinalizer(frame);
   int tail=event ? event->tail : frame && frame->tail;
   if (strchr(what,'t')) putraw(info,text("istailcall"),BOOL(tail));
   if (strchr(what,'r')) {
@@ -346,7 +353,7 @@ static W localAccess(W n,W *a,int write) {
   W *value=NULL;
   const char *name=NULL;
   if (write && n<skip+3) badarg(op,skip+3,"value expected");
-  if (level==2 && activeEvent && thread==activeEvent->thread) {
+  if (level==2 && activeEvent && activeEvent->first && thread==activeEvent->thread) {
     i-=activeEvent->first-1;
     if (i<1 || i>activeEvent->count) return one(NIL);
     name="(C temporary)";
@@ -408,6 +415,7 @@ static W publishedFunction(W fn) {
   return NIL;
 }
 static W frameDescription(TraceFrame *fr) {
+  nameFinalizer(fr);
   const FunctionInfo *body=bodyInfo(F(fr->fn)->fn);
   W path=body ? text(chunkName(body->unit)) : text("[C]");
   if (S(path)->len>59) path=cat(text("..."),bytes(S(path)->data+S(path)->len-56,56));

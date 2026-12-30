@@ -26,3 +26,5 @@ end
 try("line", "local x = 1\n\nlocal function f()\n  return g(" .. ("x,"):rep(260) .. "x)\nend")
 try("metamethods at the last register", "local m = setmetatable({}, {__add = function() return 'sum' end, __index = function(t, k) return k end, __concat = function() return 'joined' end})\n"
   .. "return select(-3, " .. ("0,"):rep(247) .. "m + 1, m.key, m .. 1)")
+-- each target after the first is a level of nesting, and so are the values
+for n = 194, 199 do local f, e = load(("a,"):rep(n - 1) .. "a = 1", "=c") print(n, f and "compiled" or e:match("^[^\n]*")) end

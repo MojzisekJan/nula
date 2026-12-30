@@ -907,10 +907,10 @@ proc expressionStatement(p: var Parser): int32 {.raises.} =
       target = suffixed(p)
       enter p
       inc depth
-    p.level = p.level - depth
     expectChar(p, '=')
     var count = 0
     let values = expressionList(p, count)
+    p.level = p.level - depth
     result = node(p, nAssign, p.x.lastLine, list.first, values)
   else:
     if kindOf(p, first) notin {nCall, nMethod}: failHere(p.x, "syntax error")

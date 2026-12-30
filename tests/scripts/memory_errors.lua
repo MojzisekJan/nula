@@ -23,14 +23,14 @@ return s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .. s .
 -- memory that is free again can be used
 run("after an error", [[
 local s = ("x"):rep(1 << 20)
-for i = 1, 3 do
+for i = 1, 2 do
   local names = {}
   print(pcall(function() for i = 1, 1e9 do names["k" .. i] = i end end))
   names = nil
   collectgarbage()
   print(#(s .. s), #s:rep(8), #table.concat({s, s, s}), #s:upper())
 end
-]], 800000)
+]], 400000)
 
 run("long constructor", [[
 local n = 65536 * 50

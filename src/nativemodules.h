@@ -220,9 +220,9 @@ BUILTIN(require) {
     }
     loader=invoke(search,1,&name,0);
     if (IS(loader,FN)) { info=resultAt(1); break; }
-    if (IS(loader,STR)) {
+    if (IS(loader,STR) || tag(loader)==INT || tag(loader)==FLOAT) {
       append(&messages,"\n\t",2);
-      appendStr(&messages,loader);
+      appendStr(&messages,strval(loader));
     }
   }
   W value=call2(loader,name,info);

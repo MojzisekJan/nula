@@ -8,6 +8,7 @@ import value, numbers, lexer, syntax, bytes
 const
   MaxLevels = 198         ## nesting of statements and expressions, 200 calls in the original
   MaxUpvalues = 255
+  NodesPerStep = 1024     ## more nodes than one step of the parser adds between two checks of the memory
   UnaryPriority = 12
   BreakWord = -2'i32      ## the name of the label behind a loop
 
@@ -137,10 +138,10 @@ proc name(p: var Parser): int32 {.raises.} =
   next p.x
 
 proc checkMemory(p: var Parser) {.raises.} =
-  ## Space for the nodes until the next check. The list is copied when it grows.
+  ## Space for the nodes until the next check, and for everything else that belongs to them.
   let count = p.t.nodes.len
   p.nextCheck = max(count + count div 4, 1 shl 16)
-  if not hasMemory(count * 3 * sizeof(SynNode)):
+  if not reserve(p.t.nodes, p.nextCheck + NodesPerStep) or not hasMemory(count * (2 * sizeof(Value))):
     p.x.error = "not enough memory"
     raise SyntaxError
 

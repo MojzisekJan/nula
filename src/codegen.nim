@@ -86,10 +86,16 @@ proc constantKey(v: Value): Value =
   of kNil: vLight(high(uint))
   else: v
 
-proc constant(g: var Gen; f: var Fn; v: Value): int =
+proc checkMemory(g: var Gen; size: int) {.raises.} =
+  if not hasMemory(size):
+    g.error = "not enough memory"
+    raise SyntaxError
+
+proc constant(g: var Gen; f: var Fn; v: Value): int {.raises.} =
   let key = constantKey(v)
   let old = get(f.constants, key)
   if old.kind == kInt: return int(old.i)
+  checkMemory(g, memoryToAdd(f.constants))
   result = f.p.k.len
   if v.kind == kStr and v.s.s.len > LongText:
     let same = get(g.longTexts, v)
@@ -241,7 +247,7 @@ proc lateOperand(g: var Gen; f: var Fn; n: int32): int {.raises.} =
 proc loadLate(g: Gen; f: var Fn; n: int32; reg, line: int) =
   if isCell(g, n): emit(f, opGetCell, reg, g.t.variables[int(g.t.nodes[int(withoutParens(g, n))].a)].reg, 0, line)
 
-proc smallConstant(g: var Gen; f: var Fn; n: int32; k: var int): bool =
+proc smallConstant(g: var Gen; f: var Fn; n: int32; k: var int): bool {.raises.} =
   ## Is it a constant that fits in operand `c`?
   result = false
   if isConstant(g, n):
@@ -251,7 +257,7 @@ proc smallConstant(g: var Gen; f: var Fn; n: int32; k: var int): bool =
 proc registerOrConstant(g: var Gen; f: var Fn; n: int32): int {.raises.} =
   if isConstant(g, n): -1 - constant(g, f, constantOf(g, n)) else: operand(g, f, n)
 
-proc loadConstant(g: var Gen; f: var Fn; n: int32; t: int) =
+proc loadConstant(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
   let e = g.t.nodes[int(n)]
   case e.kind
   of nNil: emit(f, opLoadNil, t, 0, 0, int(e.at))
@@ -740,10 +746,11 @@ proc localFunction(g: var Gen; f: var Fn; e: SynNode) {.raises.} =
   let reg = f.free
   reserve(g, f, 1)
   if isCaptured(g, e.a):
-    emit(f, opLoadNil, reg, 0, 0, int(e.line))
+    let line = int(g.t.nodes[int(e.b)].line)       # the original has only the closure itself
+    emit(f, opLoadNil, reg, 0, 0, line)
     activate(g, f, int(e.a), reg)
     let r = exprNext(g, f, e.b)
-    emit(f, opSetCell, reg, r, 0, int(e.line))
+    emit(f, opSetCell, reg, r, 0, line)
   else:
     exprTo(g, f, e.b, reg)
     activate(g, f, int(e.a), reg)
@@ -946,12 +953,11 @@ proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
 proc parsed(src: sink string; source: string; error: var string): Gen {.raises.} =
   result = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", work: @[], line: 1, depth: 0, ready: 0,
                lines: @[])
-  if not hasMemory(result.t.nodes.len * 64):     # instructions, lines and constants
-    error = "not enough memory"
-    raise SyntaxError
 
 proc generate(g: var Gen; error: var string): Proto {.raises.} =
-  try: result = function(g, 0)
+  try:
+    checkMemory(g, g.t.nodes.len * 3 * (sizeof(Ins) + sizeof(int32)))      # the lists of the instructions are copied
+    result = function(g, 0)
   except:
     error = g.error
     raise SyntaxError

@@ -127,15 +127,19 @@ proc len*(l: NodeList): int {.inline.} = l.len
 
 proc `[]`*(l: NodeList; i: int): var SynNode {.inline.} = l.data[i]
 
-proc add*(l: var NodeList; n: SynNode) =
-  if l.len == l.cap:
-    let cap = max(64, l.cap + l.cap div 2)
-    let data = cRealloc(l.data, csize_t(cap * sizeof(SynNode)))
-    if data == nil:
-      complain("not enough memory\n")
-      quit 1
+proc reserve*(l: var NodeList; cap: int): bool =
+  ## Room for `cap` nodes. False if there is no memory, then the list is as before.
+  if cap <= l.cap: return true
+  let data = cRealloc(l.data, csize_t(cap * sizeof(SynNode)))
+  result = data != nil
+  if result:
     l.data = cast[ptr UncheckedArray[SynNode]](data)
     l.cap = cap
+
+proc add*(l: var NodeList; n: SynNode) =
+  if l.len == l.cap and not reserve(l, max(64, l.cap + l.cap div 2)):
+    complain("not enough memory\n")
+    quit 1
   l.data[l.len] = n
   inc l.len
 

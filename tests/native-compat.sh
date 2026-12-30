@@ -36,8 +36,8 @@ for group in scripts features; do
       continue
     fi
     case "$file" in
-      interruption.lua|options.lua)
-        # Both tests relaunch the interpreter via arg[-1].
+      interruption.lua|memory_errors.lua|options.lua)
+        # These tests relaunch the interpreter via arg[-1].
         echo 'yes,,,,,interpreter-cli'
         continue ;;
     esac

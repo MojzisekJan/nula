@@ -586,6 +586,7 @@ proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.
       let k = operand(d,t,f.a,depth+1)
       let v = expr(d, t, f.b, depth+1)
       d.held -= pending.len+1
+      if node(t,f.a).kind notin {nTrue,nFalse,nNumber,nString}: emitLine(d,call("here",$d.unit & " " & $f.line))   # nil or NaN is an error
       emitLine(d, call("putraw", result & " " & k & " " & v))
     else:
       let v = expr(d, t, f.a, depth+1)

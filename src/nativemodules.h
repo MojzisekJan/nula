@@ -296,6 +296,11 @@ static W readSource(W reader) {
   }
   return built(&b);
 }
+/* The name of a chunk ends at its first zero byte. */
+static W chunkLabel(W name) {
+  size_t len=strlen(S(name)->data);
+  return len==S(name)->len ? name : bytes(S(name)->data,len);
+}
 BUILTIN(load) {
   W src=A(0);
   W modeArg=A(2) ? needText("load",3,n,a) : NIL;
@@ -306,6 +311,7 @@ BUILTIN(load) {
     src=readSource(src);
     if (!src) return NIL;
   } else src=strval(src);
+  W name=chunkLabel(chunkNameArg ? chunkNameArg : reader ? text("=(load)") : src);
   const char *mode=modeArg ? cstr(modeArg) : "bt";
   int binary=S(src)->len && S(src)->data[0]==27;
   if (!strchr(mode,binary?'b':'t')) {
@@ -313,7 +319,6 @@ BUILTIN(load) {
     return two(NIL,cat(reason,cat(text(mode),text("')"))));
   }
 #ifdef NULA_DYNAMIC_LOAD
-  W name=chunkNameArg?chunkNameArg:reader?text("=(load)"):src;
   if (binary) return loadBinary(src,name,n>=4?a[3]:library);
   /* The same text with a different source name has different debug data. */
   if (reader || A(1)) return compileText(src,name,n>=4?a[3]:library);
@@ -321,17 +326,13 @@ BUILTIN(load) {
   W compiled=raw(sources,src);
   if (compiled) return one(chunk(F(compiled)->fn,n>=4?a[3]:library));
   W err=raw(syntaxErrors,src);
-  if (err) {
-    W name=chunkNameArg?chunkNameArg:reader?text("=(load)"):src;
-    return two(NIL,cat(sourceName(name),err));
-  }
+  if (err) return two(NIL,cat(sourceName(name),err));
 #ifdef NULA_DYNAMIC_LOAD
   W literal=numberChunk(src,n>=4?a[3]:library);
   if (literal) return one(literal);
   return compileText(src,name,n>=4?a[3]:library);
 #else
   if (parseNumber(src)) {
-    W name=chunkNameArg?chunkNameArg:reader?text("=(load)"):src;
     W message=cat(text(":1: unexpected symbol near '"),cat(src,text("'")));
     return two(NIL,cat(sourceName(name),message));
   }

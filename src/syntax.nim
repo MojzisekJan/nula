@@ -140,3 +140,4 @@ proc add*(l: var NodeList; n: SynNode) =
   inc l.len
 
 const MaxVariables* = 200
+const TooDeep* = "C stack overflow"        ## the only error of a source text that has no position

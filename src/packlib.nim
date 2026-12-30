@@ -77,7 +77,9 @@ proc searchLua(L: State; base, n: int): int {.nimcall, raises.} =
     return 1
   var error = ""
   let f = loadFile(L, found, false, vTable(L.g.globals), error)
-  if f.kind == kNil: loadError(L, name, found, error)
+  if f.kind == kNil:
+    let message = loadMessage(L, error)
+    loadError(L, name, found, (if message.kind == kStr: message.s.s else: "(null)"))
   push(L, f)
   push(L, vStr(found))
   result = 2

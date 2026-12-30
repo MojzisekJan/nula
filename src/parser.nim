@@ -148,7 +148,7 @@ proc enter(p: var Parser) {.raises.} =
   if p.t.nodes.len >= p.nextCheck: checkMemory p
   inc p.level
   if p.level >= MaxLevels:
-    p.x.error = "C stack overflow"
+    p.x.error = TooDeep
     raise SyntaxError
 
 proc leave(p: var Parser) = dec p.level

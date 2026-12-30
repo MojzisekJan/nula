@@ -234,7 +234,7 @@ proc readPieces(L: State; reader: Value): string {.raises.} =
 proc pushChunk(L: State; f: Value; error: string): int {.raises.} =
   push(L, f)
   if f.kind != kNil: return 1
-  push(L, vStr(error))
+  push(L, loadMessage(L, error))
   result = 2
 
 proc luaLoad(L: State; base, n: int): int {.nimcall, raises.} =

@@ -13,6 +13,7 @@
 {.feature: "assumeSync".}
 
 import value, numbers, opcodes, tables, state, arith, collector, files, chunks, texts, bytes
+from syntax import TooDeep
 
 type Regs = ptr UncheckedArray[Value]
 
@@ -1827,6 +1828,19 @@ proc handleOuter*(L: State) =
   let outer = findPcall(L, 0)
   if outer >= max(L.handling, L.shield) and outer >= 0 and int(L.frames[outer].nvar) == 1 and not L.handled:
     handle(L, outer)
+
+proc loadMessage*(L: State; error: string): Value =
+  ## What `loadChunk` says. A chunk with too much nesting is an error of the running function in the original, so the
+  ## message handler sees it.
+  result = vStr(error)
+  if error == TooDeep:
+    L.err = result
+    L.handled = false
+    let top = L.top
+    handleOuter L
+    L.top = top                       # a handler that failed leaves it anywhere
+    L.handled = false
+    result = move L.err
 
 proc catch(L: State; bottom, guards: int) {.raises, noinline.} =
   ## After an error above frame `bottom`: goes on in the protected calls there, if there are any.

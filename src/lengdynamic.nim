@@ -523,7 +523,8 @@ proc operator(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int): strin
       var last = n
       while node(t,last.b).kind == nBinary and node(t,last.b).op == oConcat: last = node(t,last.b)
       emitLine(d,call("here",$d.unit & " " & $last.line))
-      return temp(d,call("appendPrivate",x & " " & y))
+      let names = strConst(d,origin(d,t,n.a) & "\0" & origin(d,t,n.b))
+      return temp(d,call("appendPrivate",x & " " & y & " " & names))
     if right.kind == nBinary and right.op == oConcat:
       return chain(d,t,id,depth)
   let op = binaryName(n.op)
@@ -947,7 +948,7 @@ proc forIn(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
   let again = "again." & $id
   let done = endLabel(n.d)
   emitLine(d,"(lab :" & again & ")")
-  mark(d,n.line)
+  emitLine(d,call("here",$d.unit & " " & $n.line))
   let label = strConst(d,"for iterator")
   let k = temp(d,call("invokeNamed",slot(start) & " 2 " & addrAt(start+1) & " 0 6 " & label))
   emitLine(d,"(if (elif (eq " & k & " 0) (stmts (jmp " & done & "))))")
@@ -1235,7 +1236,7 @@ proc imports(api: var NativeApi): string =
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","get",
                "power","band","bor","bxor","shiftLeft","shiftRight"]: result.add decl(api,name & "Named",3)
   result.add decl(api,"putNamed",4) & decl(api,"catListNamed",3,1)
-  result.add decl(api,"catList",2,1) & decl(api,"appendPrivate",2)
+  result.add decl(api,"catList",2,1) & decl(api,"appendPrivate",3)
   result.add decl(api,"pauseAt",3,2) & decl(api,"restoreAt",2,1)
   result.add decl(api,"arg",3,2) & decl(api,"invokeNamed",6,2) & decl(api,"tailCall",6,2) & decl(api,"rest",3,2) & decl(api,"give",3,1) &
     decl(api,"invokeAt",7,2) & decl(api,"collect",2,1) & decl(api,"safeCollect",2,1) & decl(api,"initLocals",2,1) & decl(api,"initMain",2,1) & decl(api,"debugLocals",2,1)

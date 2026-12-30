@@ -158,8 +158,8 @@ LUA
 "$compiler" compile --dynamic-load --fast-build messages.lua
 ./messages | sed -E 's/0x[0-9a-f]+/address/g' > actual
 cmp expected actual
-# The lines that a hook sees, and handlers for a source text with too much nesting
-for name in line_hooks load_overflow; do
+# The lines that a hook sees, handlers for a source text with too much nesting, and lines in messages
+for name in line_hooks load_overflow message_lines; do
   cp "$scripts/$name.lua" .
   "$ref" $name.lua > expected
   "$compiler" compile --dynamic-load --fast-build $name.lua

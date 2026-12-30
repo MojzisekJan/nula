@@ -318,10 +318,10 @@ static W catList(W n,W *items) {
 
 /* Only used for a noncaptured local whose sole reads are length and
  * self-append. Never extend a literal or a value exposed to a metamethod. */
-static W appendPrivate(W x,W y) {
+static W appendPrivate(W x,W y,W origins) {
   if (!IS(x,STR) || (tag(y)!=STR && tag(y)!=INT && tag(y)!=FLOAT)) {
     if (IS(x,STR)) S(x)->room=0;
-    return concat(x,y);
+    return concatNamed(x,y,origins);
   }
   size_t len=S(x)->len, n;
   char buf[32];

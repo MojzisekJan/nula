@@ -40,6 +40,7 @@ type
     line: int            ## where the expression or statement is that needs registers now
     depth: int           ## calls of `exprNext` inside each other
     ready: int32         ## the first operand whose value is in the next free register already, or 0
+    lines: seq[seq[int32]]   ## with a place for each function of the chunk if someone wants them
 
 # ---- instructions ----
 
@@ -927,6 +928,7 @@ proc function(g: var Gen; index: int): Proto {.raises.} =
   for i in countdown(f.p.lines.len - 2, 0):       # cells of the parameters
     if f.p.lines[i] == 0'i32: f.p.lines[i] = f.p.lines[i + 1]
   if index == 0: result.lastLine = 0
+  if g.lines.len > 0: g.lines[index] = result.lines
   for i in 0 ..< f.jumps.len:
     let j = f.jumps[i]
     patch(f, j.pc, g.t.labels[j.label].pc)
@@ -941,14 +943,29 @@ proc closure(g: var Gen; f: var Fn; n: int32; t: int) {.raises.} =
   f.p.protos.add p
   emit(f, opClosure, t, f.p.protos.len - 1, 0, int(e.line))
 
-proc compile*(src: sink string; source: string; error: var string): Proto {.raises.} =
-  ## The prototype of a chunk. `error` gets the message before SyntaxError is raised.
-  var g = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", work: @[], line: 1, depth: 0, ready: 0)
-  if not hasMemory(g.t.nodes.len * 64):     # instructions, lines and constants
+proc parsed(src: sink string; source: string; error: var string): Gen {.raises.} =
+  result = Gen(t: parse(src, source, error, forFunctions = false), longTexts: newTable(), error: "", work: @[], line: 1, depth: 0, ready: 0,
+               lines: @[])
+  if not hasMemory(result.t.nodes.len * 64):     # instructions, lines and constants
     error = "not enough memory"
     raise SyntaxError
+
+proc generate(g: var Gen; error: var string): Proto {.raises.} =
   try: result = function(g, 0)
   except:
     error = g.error
     raise SyntaxError
+
+proc functionLines*(src: sink string; source: string; error: var string): seq[seq[int32]] {.raises.} =
+  ## For each function of the chunk, in the order of the parser, the lines of its instructions. A chunk that needs too
+  ## many registers is an error here as in `compile`.
+  var g = parsed(src, source, error)
+  g.lines = newSeq[seq[int32]](g.t.functions.len)
+  discard generate(g, error)
+  result = move g.lines
+
+proc compile*(src: sink string; source: string; error: var string): Proto {.raises.} =
+  ## The prototype of a chunk. `error` gets the message before SyntaxError is raised.
+  var g = parsed(src, source, error)
+  result = generate(g, error)
   result.upvals.add UpvalDesc(name: "_ENV", inStack: true, idx: 0)

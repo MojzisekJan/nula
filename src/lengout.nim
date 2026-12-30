@@ -3,6 +3,7 @@
 {.feature: "assumeSync".}
 import syntax, parser, value
 from lexer import chunkId
+from codegen import functionLines
 
 type Bounds = object
   known: bool
@@ -502,6 +503,7 @@ proc staticLeng(source, name: string; error: var string): string =
   result = ""
   try:
     let t = parse(source, "@" & name, error)
+    discard functionLines(source, "@" & name, error)       # refuses what needs too many registers
     let count = t.variables.len
     g.funcs = newSeq[int](count)
     g.assigned = newSeq[bool](count)

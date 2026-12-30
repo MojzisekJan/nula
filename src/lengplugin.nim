@@ -34,6 +34,7 @@ proc pluginLeng*(source,name: string; error: var string): string =
   result = ""
   try:
     let t = parse(source,name,error)
+    let lines = functionLines(source,name,error)
     var api = NativeApi(fields: "",init: "",wrappers: "")
     let declarations = imports(api)
     var support = "#define NULA_PLUGIN 1\n#define NULA_DYNAMIC_LOAD 1\n#include <stddef.h>\ntypedef NI64 W;\ntypedef W (*Body)(W,W,W*);\n" &
@@ -41,7 +42,7 @@ proc pluginLeng*(source,name: string; error: var string): string =
     var functions = "static Body bodies[]={"
     var direct = ""
     var bodies = ""
-    lowerUnit(d,t,source,support,functions,direct,bodies)
+    lowerUnit(d,t,lines,source,support,functions,direct,bodies)
     support.add functions & "};\nstatic FunctionInfo info[]={" & d.metadata & "};\n"
     support.add "static W constants[" & $(d.constants+1) & "];\n"
     support.add "static NativeCode code={bodies,info," & $t.functions.len & ",constants," & $d.constants & "};\n"

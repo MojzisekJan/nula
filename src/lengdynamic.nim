@@ -23,7 +23,7 @@ const Coroutines = slurp("nativecoro.h")
 type
   Dynamic = object
     code, init, reason: string
-    dispatch, metadata, details, lines: string
+    dispatch, metadata, details: string
     tail: int32
     unit, offset, live, held: int
     locals, closers, offsets: seq[int]
@@ -119,13 +119,9 @@ proc layoutLocals(d: var Dynamic; t: Tree; start, count, line, last: int) =
 
 proc layoutBlock(d: var Dynamic; t: Tree; first: int32; last: int) =
   var id = first
-  var previousLine = -1
   while id != 0:
     let n = node(t,id)
     let stop = if n.last > 0: int(n.last) else: last
-    if d.tracing and previousLine != int(n.line):
-      d.lines.add $n.line & ","
-      previousLine = int(n.line)
     case n.kind
     of nLocalStat: layoutLocals(d,t,int(n.a),int(n.c),int(n.line),last)
     of nLocalFunction: layoutLocals(d,t,int(n.a),1,int(n.line),last)
@@ -139,6 +135,17 @@ proc layoutBlock(d: var Dynamic; t: Tree; first: int32; last: int) =
     of nLabel, nWhile: layoutBlock(d,t,n.b,stop)
     else: discard
     id = n.next
+
+proc lineList(lines: seq[int32]): string =
+  ## The different lines, separated by commas, with the line of the first instruction in front.
+  result = ""
+  var last = 0'i32
+  var known = initTable[int32, bool]()
+  for line in lines:
+    if line != last and line > 0'i32 and not known.getOrDefault(line, false):
+      known[line] = true
+      result.add $line & ","
+    last = line
 
 proc localSlot(d: Dynamic; i: int): string = slot(d.offsets[i])
 
@@ -973,7 +980,7 @@ proc cbytes(s: string): string = "bytes(" & escape(s,true) & "," & $s.len & ")"
 
 include lengdump
 
-proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, direct, bodies: var string) {.raises.} =
+proc lowerUnit(d: var Dynamic; t: Tree; lines: seq[seq[int32]]; source: string; support, functions, direct, bodies: var string) {.raises.} =
   d.offsets = newSeq[int](t.variables.len)
   d.buffers = privateBuffers(t)
   d.direct = newSeq[bool](t.functions.len)
@@ -991,7 +998,6 @@ proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, dire
     for j in 0 ..< f.upvalues.len: d.metadata.add escape(f.upvalues[j].name,true) & ","
     d.metadata.add "NULL},"
     d.details = ""
-    d.lines = ""
     d.fn = i
     d.code = ""
     d.dispatch = ""
@@ -1000,7 +1006,7 @@ proc lowerUnit(d: var Dynamic; t: Tree; source: string; support, functions, dire
     layoutBlock(d,t,f.body,f.lastLine)
     if d.tracing:
       d.metadata.add $d.frameSize & ",(const LocalInfo[]){" & d.details & "{NULL,0,0,0}},"
-      d.metadata.add "(const int[]){" & d.lines & $f.lastLine & ",0}"
+      d.metadata.add "(const int[]){" & lineList(lines[i]) & "0}"
     else: d.metadata.add "0,NULL,NULL"
     if d.saveBodies:
       var entry = 0
@@ -1087,7 +1093,7 @@ proc imports(api: var NativeApi): string =
     decl(api,"invokeAt",7,2) & decl(api,"collect",2,1) & decl(api,"safeCollect",2,1) & decl(api,"initLocals",2,1) & decl(api,"initMain",2,1) & decl(api,"debugLocals",2,1)
 
 proc newDynamic(): Dynamic =
-  result = Dynamic(buffers: @[], dispatch: "", metadata: "", details: "", lines: "", tail: 0, direct: @[], interned: initTable[string, int](), code: "", init: "", reason: "",
+  result = Dynamic(buffers: @[], dispatch: "", metadata: "", details: "", tail: 0, direct: @[], interned: initTable[string, int](), code: "", init: "", reason: "",
     fn: 0, serial: 0, used: 0, peak: 0, constants: 0, live: 0, held: 0, locals: @[], closers: @[], offsets: @[], frameSize: 0, unit: 0, offset: 0, mutableEnv: false, tracing: false, saveBodies: false)
 
 include lengplugin
@@ -1124,13 +1130,14 @@ proc dynamicLeng(source,name: string; error: var string; roots: seq[string]; com
       var why = ""
       try:
         let t = parse(u.source, (if u.kind == unitText: u.path else: "@" & u.path), why)
+        let lines = functionLines(u.source, (if u.kind == unitText: u.path else: "@" & u.path), why)
         discover(t,units,dirs)
         let environment = mentionsEnv(u.source) or usesName(t,"_G")
         d.mutableEnv = enabled or d.unit > 0 or environment or mutableGlobals(t)
         if usesName(t,"debug") or usesName(t,"getinfo") or usesName(t,"traceback") or
             usesName(t,"getlocal") or needsErrorFrames(t) or environment or usesName(t,"require") or units.len > 1: trace = true
         d.tracing = trace
-        lowerUnit(d,t,u.source,support,functions,direct,bodies)
+        lowerUnit(d,t,lines,u.source,support,functions,direct,bodies)
         if u.kind == unitModule:
           modules.add "bundle(" & cbytes(u.key) & "," & cbytes(u.path) & "," & fn & ");\n"
         elif u.kind != unitMain:

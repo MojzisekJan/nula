@@ -4,7 +4,8 @@
 {.feature: "assumeSync".}
 import std/[syncio, cmdline]
 from std/os import findExe, absolutePath
-import lengout, files, parser, ctools
+import lengout, files, ctools
+from codegen import functionLines
 
 const nulaLengc {.strdefine.} = "lengc"
 
@@ -18,7 +19,7 @@ proc main(): int =
     let name = readFile("name")
     if paramStr(1) == "--check-chunk-v2":
       try:
-        discard parse(source,name,error)
+        discard functionLines(source,name,error)
         return 0
       except:
         writeFile("diagnostic",error)

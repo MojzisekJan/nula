@@ -702,7 +702,12 @@ proc assignOne(g: var Gen; f: var Fn; target, value: int32; line: int) {.raises.
     let v = registerOrConstant(g, f, value)
     finish(g, f, p, line)
     store(f, p, v, line)
-  elif e.kind == nLocal and not isCaptured(g, e.a): exprTo(g, f, value, g.t.variables[int(e.a)].reg)
+  elif e.kind == nLocal and not isCaptured(g, e.a):
+    let reg = g.t.variables[int(e.a)].reg
+    let v = g.t.nodes[int(value)]
+    if v.kind == nBinary and v.op == oConcat and v.at != v.line:       # a hook sees where the result is moved
+      emit(f, opMove, reg, exprNext(g, f, value), 0, int(v.at))
+    else: exprTo(g, f, value, reg)
   else:
     let v = registerOrConstant(g, f, value)
     assignTo(g, f, target, v, line)

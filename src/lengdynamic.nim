@@ -972,7 +972,7 @@ proc libraries(): string =
   for name in ["codes","offset","codepoint"]: result.add expose("utf",name,name)
   result.add "putraw(utf,text(\"charpattern\"),bytes(charpattern,sizeof(charpattern)-1));\n"
   result.add "W io=table(), os=table(); putraw(library,text(\"io\"),io); putraw(library,text(\"os\"),os);\n"
-  for name in ["open","lines"]: result.add expose("io",name,name)
+  result.add expose("io","open","open") & expose("io","lines","iolines")
   for name in ["read","write","lines","seek","close"]: result.add expose("filemethods",name,name)
   result.add "installFiles(io); installOS(os); W debuglib=table(); putraw(library,text(\"debug\"),debuglib); installModules(); installDebug(debuglib);\n"
 

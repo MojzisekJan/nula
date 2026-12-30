@@ -258,6 +258,19 @@ static W hookSteps(W steps) {
   return NIL;
 }
 
+/* Nobody else needs these lines, a call or an error reports its own. */
+FAST W atLine(W id,W line) {
+  if (__builtin_expect(hooksActive,0)) here(id,line);
+  return NIL;
+}
+static __attribute__((noinline,cold)) void hookedStep(W id,W line) {
+  if (line) here(id,line);
+  hookSteps(1);
+}
+FAST W step(W id,W line) {
+  if (__builtin_expect(hooksActive,0)) hookedStep(id,line);
+  return NIL;
+}
 static TraceFrame *debugFrame(W thread,W level) {
   if (level<0) return NULL;
   TraceFrame *f=thread==runningThread()?traceTop:PTR(Fiber,thread)->trace;

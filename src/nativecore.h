@@ -792,6 +792,12 @@ static W forRemaining(W i,W high,W step) {
   uint64_t magnitude=step>0 ? (uint64_t)step : 0-(uint64_t)step;
   return integer((W)(distance/magnitude));
 }
+/* A line hook sees each round of a loop, also if it is on one line. */
+static int jumpedBack;
+static W jumpBack(W jumps) {
+  jumpedBack=hooksActive && jumps;
+  return NIL;
+}
 static W loopHook(W line) {
 #ifndef NULA_NO_HOOKS
   if (__builtin_expect(hooksActive,0)) {
@@ -878,11 +884,21 @@ FAST W invokeAt(W fn,W count,W *args,W spread,W kind,W name,W slots) {
   callKind=kind;
   callName=name;
   unsigned base=registerBase;
+#ifdef NULA_TRACE_FRAMES
+  W line=sourceLine;
+  const char *path=sourcePath;
+#endif
   if (slots) registerBase=base+slots;
   if (__builtin_expect(registerBase>=MAXVALUES || (uintptr_t)__builtin_frame_address(0)<stackBottom,0))
     stackOverflow();
   W value=(!spread && IS(fn,FN)) ? enterBody(fn,count,args,0) : generalCall(fn,count,args,spread,kind,name);
-  if (__builtin_expect(value==TAIL_CALL,0)) value=dispatchTail();
+  if (__builtin_expect(value==TAIL_CALL,0)) {
+    value=dispatchTail();
+#ifdef NULA_TRACE_FRAMES
+    sourceLine=line;
+    sourcePath=path;
+#endif
+  }
   if (slots) registerBase=base;
   return value;
 }

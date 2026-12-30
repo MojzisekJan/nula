@@ -31,6 +31,7 @@ type
     frameSize: int
     mutableEnv, tracing, saveBodies: bool
     direct, buffers: seq[bool]
+    passed: seq[bool]    ## labels that are placed already, a jump there goes back
     interned: Table[string, int]
     fn, serial, used, peak, constants: int
   Arguments = object
@@ -82,7 +83,7 @@ proc decl(api: var NativeApi; name: string; arity: int; pointer = -1): string =
     params = "void"
   api.fields.add "W (*" & name & ")(" & types & ");\n"
   api.init.add "." & name & "=" & name & ",\n"
-  if name != "here":
+  if name notin ["here", "atLine", "step"]:       # these get the number of the loaded unit
     api.wrappers.add "static inline W " & name & "(" & params & "){return api->" & name & "(" & args & ");}\n"
 
 proc constant(d: var Dynamic; init: string): string =
@@ -160,6 +161,18 @@ proc bindLocal(d: var Dynamic; t: Tree; i: int; x: string) {.raises.} =
 proc unpacked(n: SynNode): bool = n.next == 0 and n.kind in {nCall, nMethod, nVararg}
 proc testValue(x: string): string = "(neq " & call("truth", x) & " 0)"
 proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.}
+proc markTest(d: var Dynamic; t: Tree; id: int32)
+
+proc condition(d: var Dynamic; t: Tree; id: int32): string {.raises.} =
+  ## The test of an expression that decides about a jump. A `not` around it only turns the test.
+  var at = id
+  var isTurned = false
+  while node(t,at).kind == nUnary and node(t,at).op == oNot:
+    isTurned = not isTurned
+    at = node(t,at).a
+  result = testValue(expr(d,t,at,0))
+  markTest(d,t,at)
+  if isTurned: result = "(not " & result & ")"
 
 proc reserve(d: var Dynamic; n: int): int =
   result = d.used
@@ -168,13 +181,34 @@ proc reserve(d: var Dynamic; n: int): int =
 
 # Counts follow the operations represented in the native expression.
 # An operand already in a register needs no move unless passed by value.
-proc steps(d: var Dynamic; count = 1) =
-  if d.tracing and count > 0: emitLine(d,call("hookSteps",$count))
+proc mark(d: var Dynamic; line: int32) =
+  ## The next instruction of the original is on this line.
+  if d.tracing and line > 0'i32: emitLine(d,call("atLine",$d.unit & " " & $line))
+
+proc steps(d: var Dynamic; line = 0'i32) =
+  ## One instruction. Without `line` it is on the same line as the one before.
+  if d.tracing: emitLine(d,call("step",$d.unit & " " & $line))
 
 proc copyStep(d: var Dynamic; n: SynNode) =
-  if n.kind in {nLocal,nNil,nTrue,nFalse,nNumber,nString}: steps(d)
+  if n.kind in {nLocal,nNil,nTrue,nFalse,nNumber,nString}: steps(d,n.at)
 
-proc args(d: var Dynamic; t: Tree; first: int32; depth: int; receiver = ""): Arguments {.raises.} =
+proc jumpBack(d: var Dynamic; jumps: bool) =
+  ## The next instruction begins a round of a loop, also if it is on the same line. False takes that back.
+  if d.tracing: emitLine(d,call("jumpBack",if jumps: "1" else: "0"))
+
+proc markTest(d: var Dynamic; t: Tree; id: int32) =
+  ## A comparison is a jump itself, for other values there is a test behind them.
+  let n = node(t,id)
+  case n.kind
+  of nTrue, nNumber, nString: discard
+  of nAnd, nOr: markTest(d,t,n.b)
+  of nUnary:
+    if n.op == oNot: markTest(d,t,n.a) else: mark(d,n.at)
+  of nBinary:
+    if n.op notin {oEq,oNe,oLt,oLe,oGt,oGe}: mark(d,n.at)
+  else: mark(d,n.at)
+
+proc args(d: var Dynamic; t: Tree; first: int32; depth: int; receiver = ""; folded = false): Arguments {.raises.} =
   var n = first
   var count = if receiver.len == 0: 0 else: 1
   while n != 0:
@@ -190,7 +224,7 @@ proc args(d: var Dynamic; t: Tree; first: int32; depth: int; receiver = ""): Arg
     d.held += result.count
     let x = expr(d, t, n, depth + 1)
     d.held -= result.count
-    copyStep(d,node(t,n))
+    if not folded or node(t,n).next != 0: copyStep(d,node(t,n))
     if unpacked(node(t, n)):
       result.spread = true
     else:
@@ -413,11 +447,13 @@ proc applied(d: var Dynamic; t: Tree; id: int32; op, operands: string): string {
 
 proc chain(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   var cursor = id
+  var line = 0'i32
   var count = 1
   while count < 16:
     let op = node(t,cursor)
     if op.kind != nBinary or op.op != oConcat: break
     cursor = op.b
+    line = op.line
     inc count
   let start = reserve(d,count)
   cursor = id
@@ -427,12 +463,13 @@ proc chain(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
     d.held += j
     let x = expr(d,t,child,depth+j+1)
     d.held -= j
+    copyStep(d,node(t,child))
     assign(d,slot(start+j),x)
     if j>0: labels.add '\0'
     labels.add origin(d,t,child)
     cursor = node(t,cursor).b
   d.used = start
-  emitLine(d,call("here",$d.unit & " " & $node(t,id).line))
+  emitLine(d,call("here",$d.unit & " " & $line))
   if labels.len == count-1:
     result = temp(d,call("catList",$count & " " & addrAt(start)))
   else:
@@ -448,7 +485,7 @@ proc operation(d: var Dynamic; t: Tree; id: int32; depth: int; first: string): s
   if n.kind in {nAnd, nOr}:
     let x = if first.len > 0: first else: expr(d, t, n.a, depth+1)
     result = temp(d, x)
-    if node(t,n.a).kind notin {nAnd,nOr}: steps(d)
+    if node(t,n.a).kind notin {nAnd,nOr}: steps(d,node(t,n.a).at)
     var cond = testValue(result)
     if n.kind == nOr: cond = "(not " & cond & ")"
     emitLine(d, "(if (elif " & cond & " (stmts")
@@ -481,8 +518,11 @@ proc operator(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int): strin
     let right = node(t,n.b)
     if left.kind == nLocal and d.buffers[int(left.a)]:
       let x = expr(d,t,n.a,depth+1)
+      copyStep(d,left)
       let y = expr(d,t,n.b,depth+1)
-      emitLine(d,call("here",$d.unit & " " & $n.line))
+      var last = n
+      while node(t,last.b).kind == nBinary and node(t,last.b).op == oConcat: last = node(t,last.b)
+      emitLine(d,call("here",$d.unit & " " & $last.line))
       return temp(d,call("appendPrivate",x & " " & y))
     if right.kind == nBinary and right.op == oConcat:
       return chain(d,t,id,depth)
@@ -500,7 +540,7 @@ proc operator(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int): strin
   result = applied(d,t,id,op,a)
 
 proc newFunction(d: var Dynamic; t: Tree; n: SynNode): string {.raises.} =
-  steps(d)
+  steps(d,n.line)
   if not isMain(d): emitLine(d,call("pollHeap"))
   let f = t.functions[int(n.a)]
   result = temp(d, call("makeFn", $(d.offset+int(n.a)) & " " & $f.upvalues.len))
@@ -562,7 +602,7 @@ proc storeConstants(d: var Dynamic; t: Tree; table: string; field: int32; first,
   emitLine(d,"))")
 
 proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.} =
-  steps(d)
+  steps(d,n.line)
   if not isMain(d): emitLine(d,call("pollHeap"))
   if n.b == 0 and n.c == 0: result = temp(d,call("table"))
   else: result = temp(d,call("sizedTable",$n.b & " " & $n.c))
@@ -574,7 +614,7 @@ proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.
     if pending.len == 0:
       var count = 0
       let after = constantItems(t,field,count)
-      if count >= 8:
+      if count >= (if d.tracing: 1000 else: 8):        # one loop has no lines
         storeConstants(d,t,result,field,i,count)
         i += count
         field = after
@@ -586,15 +626,19 @@ proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.
       let k = operand(d,t,f.a,depth+1)
       let v = expr(d, t, f.b, depth+1)
       d.held -= pending.len+1
-      if node(t,f.a).kind notin {nTrue,nFalse,nNumber,nString}: emitLine(d,call("here",$d.unit & " " & $f.line))   # nil or NaN is an error
+      if d.tracing or node(t,f.a).kind notin {nTrue,nFalse,nNumber,nString}: emitLine(d,call("here",$d.unit & " " & $f.line))   # nil or NaN is an error
       emitLine(d, call("putraw", result & " " & k & " " & v))
     else:
       let v = expr(d, t, f.a, depth+1)
       d.held -= pending.len+1
       spread = f.next == 0 and unpacked(node(t, f.a))
-      if not spread: pending.add v
+      if not spread:
+        pending.add v
+        if isConstant(node(t,f.a)) or node(t,f.a).kind == nLocal: mark(d,node(t,f.a).at)
     # Lua flushes list fields in batches, after interleaved record writes.
     if pending.len == 50 or f.next == 0:
+      if pending.len == 50: mark(d,node(t,f.a).at)
+      elif pending.len > 0 or spread: mark(d,n.at)
       for j in 0 ..< pending.len:
         emitLine(d, call("putraw", result & " " & $(2*i+1) & " " & pending[j]))
         inc i
@@ -608,14 +652,15 @@ proc newTable(d: var Dynamic; t: Tree; n: SynNode; depth: int): string {.raises.
 proc indexValue(d: var Dynamic; t: Tree; n: SynNode; depth: int; first: string): string {.raises.} =
   let base = node(t,n.a)
   let key = node(t,n.b)
-  steps(d)
   if not d.mutableEnv and base.kind == nUpval and envRef(t,d.fn,int(base.a)) and key.kind == nString:
+    steps(d,n.at)
     let name = t.literals[int(key.a)].s.s
     result = constant(d,"lookup(library," & escape(name,true) & ")")
   else:
     let a = if first.len > 0: first else: operand(d,t,n.a,depth+1)
     let k = expr(d,t,n.b,depth+1)
-    emitLine(d,call("here",$d.unit & " " & $n.line))
+    emitLine(d,call("here",$d.unit & " " & $n.at))
+    steps(d)
     let name = indexOrigin(d,t,n.a)
     result = temp(d,call("getNamed",a & " " & k & " " & name))
 
@@ -626,13 +671,13 @@ proc called(d: var Dynamic; t: Tree; n: SynNode; id: int32; depth: int; first: s
     let child = int(candidate.a)
     d.direct[child] = not d.tracing and resumable(t,child,t.functions[child].body,false,0)
   var fn = if first.len > 0: first else: expr(d, t, n.a, depth+1)
-  if n.kind == nMethod: steps(d)
-  else: copyStep(d,node(t,n.a))
+  if n.kind != nMethod: copyStep(d,node(t,n.a))
   var receiver = ""
   if n.kind == nMethod:
     receiver = fn
     let k = strConst(d, t.literals[int(n.c)].s.s)
-    emitLine(d,call("here",$d.unit & " " & $n.line))
+    emitLine(d,call("here",$d.unit & " " & $n.d))
+    steps(d)
     let name = indexOrigin(d,t,n.a)
     fn = temp(d,call("getNamed",receiver & " " & k & " " & name))
   inc d.held
@@ -673,7 +718,7 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   of nString: result = strConst(d, t.literals[int(n.a)].s.s)
   of nLocal: result = temp(d, localValue(d,t, int(n.a)))
   of nUpval:
-    if not envRef(t,d.fn,int(n.a)): steps(d)
+    if not envRef(t,d.fn,int(n.a)): steps(d,n.at)
     result = temp(d, call("getcell", call("env", "self.0 " & $n.a)))
   of nParen: result = expr(d, t, n.a, depth+1)
   of nAnd, nOr, nUnary, nBinary: result = operator(d,t,n,id,depth)
@@ -681,14 +726,15 @@ proc expr(d: var Dynamic; t: Tree; id: int32; depth: int): string {.raises.} =
   of nTable: result = newTable(d,t,n,depth)
   of nIndex, nCall, nMethod: result = suffixed(d,t,id,depth)
   of nVararg:
-    steps(d)
+    steps(d,n.line)
     result = temp(d, call("rest", $t.functions[d.fn].numParams & " argc.0 argv.0"))
   else: unsupported(d, n, "unsupported expression " & $n.kind)
 
 # The places where a collection can start.
-proc poll(d: var Dynamic; line: int32) =
-  steps(d)
-  emitLine(d,call("loopHook",$line))
+proc poll(d: var Dynamic; line: int32; jumps = true) =
+  steps(d,line)
+  if not d.tracing: emitLine(d,call("loopHook",$line))
+  elif jumps: jumpBack(d,true)
   if isMain(d): emitLine(d, call("collect", $d.frameSize & " " & addrAt(0)))
   else: emitLine(d,call("pollHeap"))
 
@@ -696,8 +742,9 @@ proc isIntLiteral(t: Tree; id: int32): bool =
   let n = node(t,id)
   result = n.kind == nNumber and t.literals[int(n.a)].kind == kInt
 
-proc finishBlock(d: var Dynamic; previous, level, firstLocal: int) =
+proc finishBlock(d: var Dynamic; previous, level, firstLocal: int; line: int32) =
   if d.closers.len > previous:
+    mark(d,line)
     emitLine(d,call("leaveScope","(add (i 64) base.0 " & $previous & ")"))
     d.closers.setLen(previous)
   if d.tracing or isMain(d):
@@ -716,6 +763,14 @@ proc numericStore(t: Tree; id: int32): bool =
   let value = node(t,n.b)
   result = dst.kind == nIndex and dst.next == 0 and value.next == 0 and
     node(t,dst.a).kind == nLocal and node(t,dst.b).kind == nNumber and value.kind == nNumber
+
+proc goTo(d: var Dynamic; t: Tree; n: SynNode) =
+  var retained = d.closers.len
+  let target = t.labels[int(n.a)].active
+  while retained > 0 and d.closers[retained-1] > target: dec retained
+  if retained < d.closers.len: emitLine(d,call("leaveScope","(add (i 64) base.0 " & $retained & ")"))
+  if d.passed[int(n.a)]: jumpBack(d,true)
+  emitLine(d,"(jmp " & endLabel(n.a) & ")")
 
 proc numericRun(d: var Dynamic; t: Tree; first: int32): int32 =
   result = first
@@ -774,14 +829,15 @@ proc numericRun(d: var Dynamic; t: Tree; first: int32): int32 =
   assign(d,i,"(add (i 64) " & i & " 1)")
   emitLine(d,"))")
 
-proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.}
+proc blockCode(d: var Dynamic; t: Tree; first, last: int32; keep = false) {.raises.}
 
 proc localStat(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
   if d.direct[d.fn] and node(t,n.b).kind == nCall:
     suspend(d,t,n.b)
     for j in 0 ..< int(n.c): bindLocal(d,t,int(n.a)+j,call("resultAt",$j))
   else:
-    let a = args(d,t,n.b,0)
+    let a = args(d,t,n.b,0,folded = t.variables[int(n.a+n.c)-1].attrib == atConstant)
+    if not a.spread and a.count < int(n.c): mark(d,n.line)
     for j in 0 ..< int(n.c): bindLocal(d,t,int(n.a)+j,item(a,j))
   for j in 0 ..< int(n.c):
     inc d.live
@@ -792,6 +848,10 @@ proc localStat(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
       emitLine(d,call("here",$d.unit & " " & $n.line))
       emitLine(d,call("deferClose",localValue(d,t,index) & " " & name))
       d.closers.add d.live
+
+proc markMove(d: var Dynamic; n: SynNode) =
+  ## These values are ready in another register and are then moved to the variable.
+  if n.kind != nBinary or n.op == oConcat: mark(d,n.at)
 
 proc assignment(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
   var targets: seq[string] = @[]
@@ -814,11 +874,14 @@ proc assignment(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
       targets.add "(call putNamed.0 " & x & " " & k & " " & name
     else: unsupported(d,n,"assignment target")
     p = dst.next
-  let a = args(d,t,n.b,0)
+  let isSingle = node(t,n.a).next == 0 and node(t,n.b).next == 0
+  let isMove = isSingle and node(t,n.a).kind == nLocal and not t.variables[int(node(t,n.a).a)].captured
+  let a = args(d,t,n.b,0,folded = isSingle and not isMove and isConstant(node(t,n.b)))
   # A __newindex method can itself overwrite the multiple-result area.
   var values: seq[string] = @[]
   for j in 0 ..< targets.len: values.add temp(d,item(a,j))
-  emitLine(d,call("here",$d.unit & " " & $n.line))
+  if isMove and node(t,n.b).kind in {nCall,nMethod,nTable,nAnd,nOr,nBinary}: markMove(d,node(t,n.b))
+  if not d.tracing or not isMove: emitLine(d,call("here",$d.unit & " " & $n.line))
   var j = targets.len
   while j > 0:
     dec j
@@ -842,7 +905,7 @@ proc returnStat(d: var Dynamic; t: Tree; n: SynNode) {.raises.} =
     emitLine(d,"(ret " & request & ")")
   else:
     let a = args(d,t,n.a,0)
-    steps(d)
+    steps(d,n.line)
     if d.closers.len > 0:
       emitLine(d,call("give",actuals(a)))
       emitLine(d,"(ret (call returnClosed.0 base.0))")
@@ -853,18 +916,20 @@ proc loop(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
   let done = endLabel(n.c)
   emitLine(d,"(lab :" & again & ")")
   if n.kind == nWhile:
-    let cond = expr(d,t,n.a,0)
-    emitLine(d,"(if (elif (not " & testValue(cond) & ") (stmts (jmp " & done & "))))")
-    blockCode(d,t,n.b)
+    let cond = condition(d,t,n.a)
+    emitLine(d,"(if (elif (not " & cond & ") (stmts (jmp " & done & "))))")
+    blockCode(d,t,n.b,n.last)
   else:
     let before = d.closers.len
     let active = d.live
     let savedLocals = d.locals.len
-    blockCode(d,t,n.a,true)
-    let cond = temp(d,expr(d,t,n.b,0))
-    finishBlock(d,before,active,savedLocals)
-    emitLine(d,"(if (elif " & testValue(cond) & " (stmts (jmp " & done & "))))")
-  poll(d,n.line)
+    blockCode(d,t,n.a,n.line,true)
+    let leaves = temp(d,"0")
+    let cond = condition(d,t,n.b)
+    emitLine(d,"(if (elif " & cond & " (stmts (asgn " & leaves & " 1))))")
+    finishBlock(d,before,active,savedLocals,n.line)
+    emitLine(d,"(if (elif (neq " & leaves & " 0) (stmts (jmp " & done & "))))")
+  poll(d,if d.tracing: (if n.kind == nWhile: n.last else: 0'i32) else: n.line)
   emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
 
 proc forIn(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
@@ -875,21 +940,24 @@ proc forIn(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
   let active = d.live
   d.live += 4+int(n.e)
   let iterName = strConst(d,"(for state)")
-  emitLine(d,call("here",$d.unit & " " & $n.line))
+  if not a.spread and a.count < 4: mark(d,n.line)
+  emitLine(d,call("here",$d.unit & " " & $n.at))
   emitLine(d,call("deferClose",slot(start+3) & " " & iterName))
   d.closers.add active+4
   let again = "again." & $id
   let done = endLabel(n.d)
   emitLine(d,"(lab :" & again & ")")
+  mark(d,n.line)
   let label = strConst(d,"for iterator")
   let k = temp(d,call("invokeNamed",slot(start) & " 2 " & addrAt(start+1) & " 0 6 " & label))
   emitLine(d,"(if (elif (eq " & k & " 0) (stmts (jmp " & done & "))))")
   assign(d,slot(start+2),k)
+  jumpBack(d,true)
   for j in 0 ..< int(n.e): bindLocal(d,t,int(n.a)+4+j,call("resultAt",$j))
-  blockCode(d,t,n.c)
-  poll(d,n.line)
+  blockCode(d,t,n.c,n.last)
+  poll(d,n.line,jumps = false)
   emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
-  finishBlock(d,saved,active,d.locals.len)
+  finishBlock(d,saved,active,d.locals.len,n.line)
   if isMain(d):
     for j in 0 ..< 4+int(n.e): assign(d,slot(start+j),"0")
 
@@ -903,8 +971,8 @@ proc forNum(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
   copyStep(d,node(t,limit))
   if step == 0: steps(d)
   else: copyStep(d,node(t,step))
+  emitLine(d,call("here",$d.unit & " " & $n.at))
   steps(d)
-  emitLine(d,call("here",$d.unit & " " & $n.line))
   # Integer initial values and steps keep an integer induction variable
   # even if the limit is a floating-point number or numeric string.
   let simpleLimit = isIntLiteral(t,n.b) and step == 0 and
@@ -933,7 +1001,7 @@ proc forNum(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
       assign(d,localSlot(d,int(n.a)+2),call("integer",delta))
     bindLocal(d,t,int(n.a)+3,call("integer",i))
     d.live += 4
-    blockCode(d,t,n.c)
+    blockCode(d,t,n.c,n.last)
     d.live -= 4
     poll(d,n.line)
     let next = temp(d,"(add (i 64) " & i & " " & delta & ")")
@@ -950,21 +1018,26 @@ proc forNum(d: var Dynamic; t: Tree; n: SynNode; id: int32) {.raises.} =
     emitLine(d,"(if (elif (eq " & current & " 0) (stmts (jmp " & done & "))))")
     bindLocal(d,t,int(n.a)+3,current)
     d.live += 4
-    blockCode(d,t,n.c)
+    blockCode(d,t,n.c,n.last)
     d.live -= 4
     poll(d,n.line)
     emitLine(d,"(jmp " & again & ") (lab :" & done & ")")
+  jumpBack(d,false)
   if d.tracing or isMain(d):
     for j in 0 ..< 4: assign(d,localSlot(d,int(n.a)+j),if d.tracing: "4" else: "0")
 
-proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
+proc isBreak(t: Tree; id: int32): bool =
+  let n = node(t,id)
+  result = n.kind == nGoto and n.b == 1'i32 and n.next == 0
+
+proc blockCode(d: var Dynamic; t: Tree; first, last: int32; keep = false) {.raises.} =
+  ## `last` is the line of the end of the block.
   let previous = d.closers.len
   let level = d.live
   let firstLocal = d.locals.len
   var id = first
   while id != 0:
     let n = node(t,id)
-    if d.tracing: emitLine(d,call("here",$d.unit & " " & $n.line))
     case n.kind
     of nLocalStat: localStat(d,t,n)
     of nLocalFunction:
@@ -988,31 +1061,32 @@ proc blockCode(d: var Dynamic; t: Tree; first: int32; keep = false) {.raises.} =
       else: emitLine(d,call("pollHeap"))
     of nReturn: returnStat(d,t,n)
     of nIf:
-      let cond = expr(d,t,n.a,0)
-      emitLine(d,"(if (elif " & testValue(cond) & " (stmts")
-      blockCode(d,t,n.b)
+      let cond = condition(d,t,n.a)
+      emitLine(d,"(if (elif " & cond & " (stmts")
+      if isBreak(t,n.b): goTo(d,t,node(t,n.b))
+      else:
+        blockCode(d,t,n.b,n.last)
+        if n.c != 0: mark(d,n.last)
       emitLine(d,"))")
       if n.c != 0:
         emitLine(d,"(else (stmts")
-        blockCode(d,t,n.c)
+        blockCode(d,t,n.c,n.last)
         emitLine(d,"))")
       emitLine(d,")")
-    of nDo: blockCode(d,t,n.a)
+    of nDo: blockCode(d,t,n.a,n.last)
     of nGoto:
-      var retained = d.closers.len
-      let target = t.labels[int(n.a)].active
-      while retained > 0 and d.closers[retained-1] > target: dec retained
-      if retained < d.closers.len: emitLine(d,call("leaveScope","(add (i 64) base.0 " & $retained & ")"))
-      emitLine(d,"(jmp " & endLabel(n.a) & ")")
+      mark(d,n.line)
+      goTo(d,t,n)
     of nLabel:
       emitLine(d,"(lab :" & endLabel(n.a) & ")")
-      if n.b != 0: blockCode(d,t,n.b)
+      d.passed[int(n.a)] = true
+      if n.b != 0: blockCode(d,t,n.b,last)
     of nWhile, nRepeat: loop(d,t,n,id)
     of nForIn: forIn(d,t,n,id)
     of nForNum: forNum(d,t,n,id)
     else: unsupported(d,n,"unsupported statement " & $n.kind)
     id = n.next
-  if not keep: finishBlock(d,previous,level,firstLocal)
+  if not keep: finishBlock(d,previous,level,firstLocal,last)
 
 proc usesName(t: Tree; name: string): bool =
   for i in 0 ..< t.literals.len:
@@ -1057,6 +1131,7 @@ proc lowerUnit(d: var Dynamic; t: Tree; lines: seq[seq[int32]]; source: string; 
   d.offsets = newSeq[int](t.variables.len)
   d.buffers = privateBuffers(t)
   d.direct = newSeq[bool](t.functions.len)
+  d.passed = newSeq[bool](t.labels.len)
   let text = "source" & $d.offset
   if d.saveBodies: support.add "static const char " & text & "[]=" & escape(source,true) & ";\n"
   for i in 0 ..< t.functions.len:
@@ -1097,8 +1172,8 @@ proc lowerUnit(d: var Dynamic; t: Tree; lines: seq[seq[int32]]; source: string; 
       bindLocal(d,t,f.firstParam+j,call("arg",$j & " argc.0 argv.0"))
     if d.tracing: emitLine(d,call("debugLocals",$d.frameSize & " " & addrAt(0)))
     # Vararg setup precedes the first instruction visible to a count hook.
-    blockCode(d,t,f.body,true)
-    steps(d)
+    blockCode(d,t,f.body,int32(f.lastLine),true)
+    steps(d,int32(f.lastLine))
     if d.closers.len > 0:
       emitLine(d,call("here",$d.unit & " " & $f.lastLine))
       emitLine(d,call("leaveScope","base.0"))
@@ -1151,10 +1226,10 @@ proc mentionsEnv(src: string): bool =
 proc imports(api: var NativeApi): string =
   result = ""
   for name in ["start","finish","none","table","badStep","scopeDepth","pollHeap"]: result.add decl(api,name,0)
-  for name in ["hookSteps","getcell","cell","integer","asint","loopHook","truth","literal","resultAt","neg","lnot","length","bnot","positiveLimit","forNext","leaveScope","returnClosed"]:
+  for name in ["getcell","cell","integer","asint","loopHook","jumpBack","truth","literal","resultAt","neg","lnot","length","bnot","positiveLimit","forNext","leaveScope","returnClosed"]:
     result.add decl(api,name,1)
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","eq","lt","le","ne","gt","ge",
-               "env","pauses","setcell","makeFn","sizedTable","constructed","appendResults","here","power","band","bor","bxor","shiftLeft","shiftRight","deferClose"]: result.add decl(api,name,2)
+               "env","pauses","setcell","makeFn","sizedTable","constructed","appendResults","here","atLine","step","power","band","bor","bxor","shiftLeft","shiftRight","deferClose"]: result.add decl(api,name,2)
   for name in ["capture","putraw","forStart","forRemaining"]: result.add decl(api,name,3)
   for name in ["neg","length","bnot"]: result.add decl(api,name & "Named",2)
   for name in ["add","sub","mul","divide","dynMod","dynIdiv","concat","get",
@@ -1167,7 +1242,7 @@ proc imports(api: var NativeApi): string =
 
 proc newDynamic(): Dynamic =
   result = Dynamic(buffers: @[], dispatch: "", metadata: "", details: "", tail: 0, direct: @[], interned: initTable[string, int](), code: "", init: "", reason: "",
-    fn: 0, serial: 0, used: 0, peak: 0, constants: 0, live: 0, held: 0, locals: @[], closers: @[], offsets: @[], frameSize: 0, unit: 0, offset: 0, mutableEnv: false, tracing: false, saveBodies: false)
+    fn: 0, serial: 0, used: 0, peak: 0, constants: 0, live: 0, held: 0, locals: @[], closers: @[], offsets: @[], frameSize: 0, unit: 0, offset: 0, passed: @[], mutableEnv: false, tracing: false, saveBodies: false)
 
 include lengplugin
 

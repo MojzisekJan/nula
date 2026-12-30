@@ -51,6 +51,8 @@ static W unit;
 static W literal(W index){return constants[index];}
 static W makeFn(W index,W n){return api->newClosure(unit,bodies[index],(int)n);}
 static W here(W unused,W line){return api->here(unit,line);}
+static W atLine(W unused,W line){return api->atLine(unit,line);}
+static W step(W unused,W line){return api->step(unit,line);}
 static W bytes(const char *s,size_t n){return api->newString(s,n);}
 static W keyText(const char *s,size_t n){return api->newString(s,n);}
 static W loadFloat(W bits){return api->newFloat(bits);}

@@ -65,7 +65,10 @@ static W here(W id,W line) {
   sourcePath=path;
   sourceLine=line;
 #ifndef NULA_NO_HOOKS
-  if (__builtin_expect(hooksActive && changed,0)) debugLine();
+  if (__builtin_expect(hooksActive,0) && (changed || jumpedBack)) {
+    jumpedBack=0;
+    debugLine();
+  }
 #endif
   return NIL;
 }

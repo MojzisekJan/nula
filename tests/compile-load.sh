@@ -4,6 +4,7 @@ set -eu
 compiler=$(realpath "${1:-bin/lua}")
 worker=$(realpath "${NULAC:-$(dirname "$compiler")/nulac}")
 ref=$(realpath "${LUA_REFERENCE:-$compiler}")
+scripts=$(realpath "$(dirname "$0")")/scripts
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -157,6 +158,14 @@ LUA
 "$compiler" compile --dynamic-load --fast-build messages.lua
 ./messages | sed -E 's/0x[0-9a-f]+/address/g' > actual
 cmp expected actual
+# The lines that a hook sees, and handlers for a source text with too much nesting
+for name in line_hooks load_overflow; do
+  cp "$scripts/$name.lua" .
+  "$ref" $name.lua > expected
+  "$compiler" compile --dynamic-load --fast-build $name.lua
+  ./$name > actual
+  cmp expected actual
+done
 # Lists of constants, and chains without a limit of their length
 cat > lists.lua <<'LUA'
 local function f() return 7, 8 end

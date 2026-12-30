@@ -82,7 +82,9 @@ proc settle(p: var Parser; n: int32) =
     p.t.nodes[i].at = int32(p.x.lastLine)
     let kind = p.t.nodes[i].kind
     if kind == nAnd or kind == nOr: i = int(p.t.nodes[i].b)
-    elif kind == nUnary and p.t.nodes[i].op == oNot: i = int(p.t.nodes[i].a)
+    elif kind == nUnary and p.t.nodes[i].op == oNot:
+      i = int(p.t.nodes[i].a)
+      if p.t.nodes[i].kind in {nIndex, nUpval}: break        # fetched for the `not`
     else: break
 
 proc append(p: var Parser; list: var List; n: int32) =

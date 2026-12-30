@@ -100,3 +100,10 @@ do
   for a, b in io.lines(name, "n", 1) do print(a, b) end
   os.remove(name)
 end
+-- a mode ends at a zero byte
+do
+  local name = os.tmpname()
+  print(io.type(io.open(name, "r\0")), io.type(io.open(name, "rb\0x")), pcall(io.open, name, "\0r")) print(pcall(io.open, name, "rx\0"))
+  print(io.popen("echo out", "r\0w"):read("a"), pcall(io.popen, "true", "x\0"))
+  os.remove(name)
+end

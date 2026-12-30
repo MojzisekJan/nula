@@ -3,7 +3,7 @@
 {.feature: "lenientnils".}
 {.feature: "assumeSync".}
 
-import value, numbers, chars, tables, state, vm, baselib, args, files, texts
+import value, numbers, chars, tables, state, vm, baselib, args, files, texts, bytes
 
 const
   Input = "_IO_input"
@@ -51,6 +51,12 @@ proc openOrFail(L: State; name, mode: string): Value {.raises.} =
   h.file.kind = hkFile
   result = vUserdata(h)
 
+proc modeArgument(L: State; base, n: int): string {.raises.} =
+  ## The original reads a C string, which ends at a zero byte.
+  result = optionalString(L, base, n, 2, "r")
+  let zero = indexOf(readRawData(result), 0, result.len, '\0')
+  if zero >= 0: result = substr(result, 0, zero - 1)
+
 proc isMode(mode: string): bool =
   if mode.len == 0 or (mode[0] != 'r' and mode[0] != 'w' and mode[0] != 'a'): return false
   var i = 1
@@ -68,14 +74,14 @@ proc pushOpened(L: State; f: CFile; kind: HandleKind; name: string): int {.raise
 
 proc ioOpen(L: State; base, n: int): int {.nimcall, raises.} =
   let name = checkString(L, base, n, 1)
-  let mode = optionalString(L, base, n, 2, "r")
+  let mode = modeArgument(L, base, n)
   if not isMode(mode): argError(L, 2, "invalid mode")
   clearErrno()
   result = pushOpened(L, openFile(name, mode), hkFile, name)
 
 proc ioPopen(L: State; base, n: int): int {.nimcall, raises.} =
   let command = checkString(L, base, n, 1)
-  let mode = optionalString(L, base, n, 2, "r")
+  let mode = modeArgument(L, base, n)
   if mode != "r" and mode != "w": argError(L, 2, "invalid mode")
   clearErrno()
   result = pushOpened(L, openProcess(command, mode), hkProcess, command)
